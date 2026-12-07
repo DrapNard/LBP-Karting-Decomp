@@ -1,0 +1,10 @@
+# PowerPC 64-bit big-endian with Cell-only VMX decode patterns.
+@define ENDIAN "big"
+@define REGISTER_SIZE "8"
+@define BIT_64 "64"
+@define EATRUNC "ea:4"
+
+@include "ppc_common.sinc"
+@include "altivec.sinc"
+@include "cell_vmx.sinc"
+@include "g2.sinc"

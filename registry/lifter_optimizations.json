@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "passes": [
+    {
+      "id": "ppu-trampoline-drain-elision-v1",
+      "architecture": "PPU",
+      "stage": "C source emission",
+      "enabled_by_default": true,
+      "transformation": "Remove DRAIN_TRAMPOLINE after a direct lifted call only when the target body is proven not to leave a trampoline pending.",
+      "proof_conditions": [
+        "target has no direct reference to g_trampoline_fn",
+        "target has no HLE, indirect-call, or syscall dispatch",
+        "target has no implicit fallthrough handoff",
+        "every direct call inside target still has its containment drain"
+      ],
+      "fallback": "Keep the original post-call drain for every ambiguous target.",
+      "validation": [
+        "ps3recomp/tools/test_ppu_trampoline_effects.py",
+        "ps3recomp/tools/test_lifter_opt.py",
+        "tools/benchmark_lifter_matrix.py with a real ELF sample"
+      ],
+      "report_fields": [
+        "interprocedural_effects.trampoline_safe_functions",
+        "interprocedural_effects.trampoline_drains_elided"
+      ]
+    },
+    {
+      "id": "ppu-single-indent-emission-v1",
+      "architecture": "PPU",
+      "stage": "C source emission",
+      "enabled_by_default": true,
+      "transformation": "Normalize the already-indented instruction statement to one four-space function-body indent.",
+      "semantic_effect": "whitespace only",
+      "validation": [
+        "ps3recomp/tools/test_ppu_lifter_chunks.py",
+        "tools/benchmark_lifter_matrix.py with a real ELF sample"
+      ]
+    },
+    {
+      "id": "ppu-vperm-native-shuffle-v1",
+      "architecture": "PPU",
+      "stage": "level-4 instruction lowering",
+      "enabled_by_default": false,
+      "enabled_when": "--opt-level 4",
+      "transformation": "Lower vperm to a dedicated byte-shuffle helper instead of an emitted 16-iteration dynamic-index loop.",
+      "host_paths": [
+        "SSSE3 pshufb plus select when __SSSE3__ is enabled",
+        "AArch64 NEON table lookup plus select",
+        "portable alias-safe scalar fallback"
+      ],
+      "semantic_contract": [
+        "select from vA concatenated with vB using the low five bits of each vC byte",
+        "load vA, vB, and vC before writing vD so all destination/source aliases remain valid"
+      ],
+      "evidence": "9,479 instances of the scalar vperm loop were found in the checked-in generated PPU corpus.",
+      "validation": [
+        "ps3recomp/tools/test_lifter_opt.py selector and alias differential cases",
+        "GCC O0/O2 sample code-size and instruction-count comparison",
+        "SSSE3 disassembly contains pshufb"
+      ],
+      "report_field": "simd_lowering.vperm_operations"
+    }
+  ],
+  "runtime_execution_model": {
+    "ppu": "Guest PPU threads already run on host threads through sys_ppu_thread_create.",
+    "spu": "SPURS tasks already have asynchronous dispatch and worker-pool paths; preserve per-task LS, DMA, signal, and ordering contracts.",
+    "rsx": "The CPU decodes guest RSX commands and the Vulkan backend records draw commands for GPU execution.",
+    "instruction_level_async": "unsupported; instruction order and guest barriers remain synchronous within each guest thread/task"
+  }
+}

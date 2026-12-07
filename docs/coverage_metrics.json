@@ -1,0 +1,40 @@
+{
+  "hle_import_stubs": {
+    "exact_ghidra_start_percent": 96.078431,
+    "exact_ghidra_starts": 441,
+    "generated_inventory_entries": 459,
+    "generated_inventory_percent": 100.0,
+    "total": 459
+  },
+  "ppu": {
+    "elf_pf_x_bytes": 19660964,
+    "generated_definitions": 58870,
+    "generated_emission_percent": 99.996603,
+    "ghidra_executable_block_bytes": 17575992,
+    "ghidra_instruction_bytes": 17131164,
+    "ghidra_unclassified_bytes_after_cfg": 208519,
+    "inventory_functions": 58872,
+    "verified_instruction_evidence_bytes": 17330056,
+    "verified_instruction_evidence_percent_of_elf_pf_x": 88.144488,
+    "verified_instruction_evidence_percent_of_ghidra_blocks": 98.600728
+  },
+  "schema": "lbpk.public-structural-coverage.v1",
+  "spu": {
+    "elf_images": {
+      "decoder_recognized_bytes": 1203384,
+      "decoder_recognized_percent": 100.0,
+      "function_body_bytes": 786088,
+      "function_body_percent": 65.323122,
+      "images": 25,
+      "scanned_bytes": 1203384
+    },
+    "raw_job_images": {
+      "decoder_recognized_bytes": 109956,
+      "decoder_recognized_percent": 97.506385,
+      "function_body_bytes": 98372,
+      "function_body_percent": 87.233967,
+      "images": 15,
+      "scanned_bytes": 112768
+    }
+  }
+}

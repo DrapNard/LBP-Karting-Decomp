@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "registries": {
+    "public": {
+      "registry/lifter_optimizations.json": "Generic lifter pass descriptions and proof conditions; contains no LBPK function map or guest data.",
+      "registry/publication_policy.json": "This file defines the public/private split for registry data."
+    },
+    "private": {
+      "registry/generated_patches.json": "LBPK-specific patch sites, fingerprints, signatures and recovered workloads; derived from the proprietary game image.",
+      "registry/ppu_symbols.json": "LBPK PPU addresses and inferred function names/signatures derived from the proprietary EBOOT.",
+      "registry/ppu_symbols.consolidated.json": "Consolidated LBPK PPU symbol and semantic annotations derived from the proprietary EBOOT.",
+      "registry/spu.json": "LBPK SPU image fingerprints, hashes, sizes and generated-source paths derived from proprietary workloads.",
+      "registry/spu_annotations.json": "LBPK SPU workload annotations derived from proprietary workloads.",
+      "registry/types.json": "Game-specific recovered type records; publish only after each record is reviewed for proprietary content.",
+      "registry/wwise_spu_jobs.json": "Wwise job fingerprints, guest locations, callers and workload identities derived from the proprietary EBOOT.",
+      "registry/wwise_vtables.json": "LBPK guest addresses, OPDs and vtable slots derived from the proprietary EBOOT.",
+      "registry/wwise_media.json": "Asset identities and media metadata extracted from proprietary LBPK assets."
+    }
+  },
+  "private_paths": [
+    {
+      "glob": "build/analysis/**",
+      "rationale": "Cached Ghidra exports, inventories, capsules and reports are derived from the local game image."
+    },
+    {
+      "glob": "build/private/**",
+      "rationale": "Private reconstruction capsules and evidence bundles must remain local."
+    },
+    {
+      "glob": "generated/**",
+      "rationale": "Generated PPU/SPU translations and lift reports contain game-derived code and metadata."
+    },
+    {
+      "glob": "evidence/**",
+      "rationale": "Game-specific evidence files are private analysis artifacts."
+    },
+    {
+      "glob": "capsules/**",
+      "rationale": "Reconstruction capsules include game-specific addresses, fingerprints and provenance."
+    },
+    {
+      "glob": "reports/game/**",
+      "rationale": "Reports tied to the proprietary game image are not public source artifacts."
+    },
+    {
+      "glob": "reports/lbpk/**",
+      "rationale": "Reports tied to the proprietary game image are not public source artifacts."
+    },
+    {
+      "glob": "benchmarks/lbpk-*.json",
+      "rationale": "LBPK benchmark records contain game-derived function and workload measurements."
+    },
+    {
+      "glob": "docs/GENERATED_PATCH_PERSISTENCE.md",
+      "rationale": "This investigation records LBPK raw-job identities, fingerprints, source offsets, and patch sites."
+    },
+    {
+      "glob": "docs/frame-pacing-investigation-*.md",
+      "rationale": "Game-derived SPU identities, guest locations, and runtime traces are private analysis evidence."
+    },
+    {
+      "glob": "docs/ghidra-spu-diagnostic.md",
+      "rationale": "This diagnostic contains game-specific SPU addresses and workload evidence."
+    },
+    {
+      "glob": "docs/native-graphics-workload-evidence.md",
+      "rationale": "This report contains LBPK guest addresses, workload observations, and game-run measurements."
+    },
+    {
+      "glob": "docs/perf-investigation-*.md",
+      "rationale": "Game-specific runtime logs, guest addresses, and performance measurements are private analysis evidence."
+    },
+    {
+      "glob": "docs/perf-rsx-fifo-timeslice-*.md",
+      "rationale": "This report contains LBPK run configurations and game-specific runtime measurements."
+    },
+    {
+      "glob": "docs/perf-spu-mfc-cache-*.md",
+      "rationale": "This report contains LBPK run configurations and game-specific runtime measurements."
+    },
+    {
+      "glob": "docs/reverse-engineering-tool-audit-*.md",
+      "rationale": "This report contains game-derived PPU/SPU addresses and workload evidence."
+    },
+    {
+      "glob": "docs/runtime-recovery-investigation.md",
+      "rationale": "This report contains game-specific runtime addresses and recovery traces."
+    },
+    {
+      "glob": "docs/native-media-prototype.md",
+      "rationale": "This preserved prototype guide names game-specific media assets and local paths."
+    },
+    {
+      "glob": "tests/fixtures/ppu_claim_evidence_a5df74.json",
+      "rationale": "This fixture contains addresses and byte-derived claims from the local LBPK executable."
+    },
+    {
+      "glob": "docs/perf-ppu-reservation-line-index-*.md",
+      "rationale": "Game-derived PPU reservation measurements and guest code references are private analysis evidence."
+    },
+    {
+      "glob": "tests/test_generated_patch_registry.py",
+      "rationale": "Test fixtures embed generated LBPK PPU code, guest addresses, and patch sites."
+    },
+    {
+      "glob": "tools/identify_wwise_spu*.py",
+      "rationale": "Wwise workload identification scripts contain LBPK-specific image identities and guest references."
+    },
+    {
+      "glob": "tools/patch_spu_job_*.py",
+      "rationale": "SPU workload patch scripts contain game-specific code signatures and transformations."
+    },
+    {
+      "glob": "tools/patch_wwise_*.py",
+      "rationale": "Wwise patch scripts contain LBPK-specific guest sites and generated-code signatures."
+    },
+    {
+      "glob": "tools/test_generated_patch_lifter_compat.py",
+      "rationale": "This test fixture embeds LBPK generated function addresses and patch shapes."
+    },
+    {
+      "glob": "tools/test_game_async_label_wait.py",
+      "rationale": "This test records game-specific guest callback locations."
+    },
+    {
+      "glob": "tools/test_inventory_spu.py",
+      "rationale": "This test consumes private LBPK SPU image registries."
+    },
+    {
+      "glob": "tools/test_job_e_calltarget.py",
+      "rationale": "This test depends on private LBPK SPU workload identity records."
+    },
+    {
+      "glob": "tools/test_prepare_benchmark_corpus.py",
+      "rationale": "This test consumes private LBPK workload registries and corpus identities."
+    },
+    {
+      "glob": "tools/test_spu_job_miss_pipeline.py",
+      "rationale": "This test consumes private LBPK workload identities and recovery records."
+    }
+  ],
+  "private_json_schemas": [
+    "lbpk.claim-evidence.v1",
+    "lbpk.local-llm-hypotheses.v1",
+    "lbpk.ppu-reconstruction-capsule.v1"
+  ]
+}

@@ -1,0 +1,30 @@
+name: Public documentation checks
+
+on:
+  pull_request:
+    paths:
+      - README.md
+      - docs/coverage_metrics.json
+      - tools/update_readme_coverage.py
+      - .github/workflows/docs.yml
+  push:
+    paths:
+      - README.md
+      - docs/coverage_metrics.json
+      - tools/update_readme_coverage.py
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage-readme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Verify the README matches the reviewed aggregate snapshot
+        run: python3 tools/update_readme_coverage.py --check

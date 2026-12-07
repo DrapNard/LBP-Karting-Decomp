@@ -1,0 +1,13 @@
+# Cell-only VMX left/right indexed memory instructions.
+#
+# `unimpl` intentionally preserves decode and ordinary fallthrough for Ghidra
+# Listing/CFG recovery without inventing p-code semantics for the memory
+# operations. The exact operations are documented in the Cell Vector/SIMD PEM.
+:lvlx vrD,A,B   is OP=31 & vrD & A & B & XOP_1_10=519 & Rc=0 unimpl
+:lvrx vrD,A,B   is OP=31 & vrD & A & B & XOP_1_10=551 & Rc=0 unimpl
+:lvlxl vrD,A,B  is OP=31 & vrD & A & B & XOP_1_10=775 & Rc=0 unimpl
+:lvrxl vrD,A,B  is OP=31 & vrD & A & B & XOP_1_10=807 & Rc=0 unimpl
+:stvlx vrS,A,B  is OP=31 & vrS & A & B & XOP_1_10=647 & Rc=0 unimpl
+:stvrx vrS,A,B  is OP=31 & vrS & A & B & XOP_1_10=679 & Rc=0 unimpl
+:stvlxl vrS,A,B is OP=31 & vrS & A & B & XOP_1_10=903 & Rc=0 unimpl
+:stvrxl vrS,A,B is OP=31 & vrS & A & B & XOP_1_10=935 & Rc=0 unimpl

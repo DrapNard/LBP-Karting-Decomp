@@ -1,0 +1,49 @@
+*.pkg
+*.rap
+*.BIN
+*.ELF
+*.self
+*.sprx
+
+/game/
+/original/
+/out/
+/recompiled/
+/build/
+/.venv/
+
+# Private license material
+*.rap
+*.rif
+*.rifkey
+
+# Runtime dumps
+dumps/
+*.log
+
+# Local build products and generated game data. Keep inputs and analysis outputs
+# on the developer machine; a public checkout must be rebuilt from user-supplied
+# game files and the reproducible patch registry.
+/cache/
+/logs/
+/generated/
+/.lbpk-backups/
+/ps3recomp/build/
+/lbpk-native-v1/
+/lbpk-native-foundation-v1.zip
+/generated.tar.gz
+/semantic-registry.tar.gz
+/lbpk-perf.data
+/graphics-profile.json
+
+# Locally recovered SPU translation units are derived from the proprietary game
+# image and must not be published as source code.
+/src/hle/spu_images.c
+/src/hle/spu_job_*.c
+/src/hle/spu_multi_rx.c
+
+# Editor/recovery backups and installation/license artifacts.
+*.bak
+*.orig
+*.rej
+*.pkg
