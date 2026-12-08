@@ -13,6 +13,8 @@ def sample():
     inputs = {
         "spu_all_roots_cfg": "a" * 64,
         "spu_registry": "b" * 64,
+        "spu_candidate_cfg_closure": "d" * 64,
+        "spu_direct_flow_target_bytes": "e" * 64,
         "spu_all_roots_unowned_validator": "c" * 64,
     }
     images = [{
@@ -29,6 +31,9 @@ def sample():
         "reachable_unowned_instruction_bytes": 12,
         "direct_flow_target_count_in_unowned": 1,
         "unowned_instruction_words_byte_verified": 3,
+        "unowned_instructions_overlapping_candidate_cfg_count": 1,
+        "new_unowned_instructions_beyond_candidate_cfg_count": 2,
+        "new_unowned_instruction_bytes_beyond_candidate_cfg": 8,
     }
     totals = {
         "elf_images": 1,
@@ -36,13 +41,20 @@ def sample():
         "reachable_unowned_instruction_bytes": 12,
         "direct_flow_target_count_in_unowned": 1,
         "unowned_instruction_words_byte_verified": 3,
+        "unowned_instructions_overlapping_candidate_cfg_count": 1,
+        "new_unowned_instructions_beyond_candidate_cfg_count": 2,
+        "new_unowned_instruction_bytes_beyond_candidate_cfg": 8,
         "function_boundaries_promoted": 0,
+        "candidate_cfg_instruction_union_bytes": 40,
+        "candidate_cfg_plus_all_roots_new_instruction_bytes": 48,
     }
     report = {
         "schema": "lbpk.spu-all-roots-unowned-instruction-audit.v1",
         "inputs": {
             "all_roots_cfg_sha256": inputs["spu_all_roots_cfg"],
             "registry_sha256": inputs["spu_registry"],
+            "candidate_cfg_closure_sha256": inputs["spu_candidate_cfg_closure"],
+            "direct_flow_target_bytes_sha256": inputs["spu_direct_flow_target_bytes"],
             "validator_sha256": inputs["spu_all_roots_unowned_validator"],
         },
         "summary": totals,
@@ -59,6 +71,8 @@ class SpuAllRootsUnownedSummaryTests(unittest.TestCase):
         self.assertEqual(summary["reachable_unowned_instruction_bytes"], 12)
         self.assertEqual(summary["percent_of_spu_elf_executable_bytes"], 12.0)
         self.assertEqual(summary["direct_flow_target_count_in_unowned"], 1)
+        self.assertEqual(summary["new_unowned_instruction_bytes_beyond_candidate_cfg"], 8)
+        self.assertEqual(summary["candidate_cfg_plus_all_roots_new_instruction_bytes"], 48)
         self.assertEqual(summary["function_boundaries_promoted"], 0)
         self.assertFalse(summary["semantic_code_data_classification"])
 

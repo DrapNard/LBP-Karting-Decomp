@@ -40,10 +40,13 @@
   "schema": "lbpk.public-structural-coverage.v1",
   "spu": {
     "all_roots_unowned_instruction_evidence": {
+      "candidate_cfg_plus_reachable_union_bytes": 811676,
       "direct_flow_targets": 210,
       "images": 25,
       "instruction_bytes": 25588,
-      "instruction_count": 6397
+      "instruction_count": 6397,
+      "new_disjoint_instruction_bytes": 6296,
+      "overlap_with_candidate_cfg_bytes": 19292
     },
     "elf_images": {
       "decoder_recognized_bytes": 1203384,

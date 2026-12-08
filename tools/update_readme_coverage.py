@@ -294,14 +294,27 @@ def public_metrics(report: dict[str, Any]) -> dict[str, Any]:
         unowned_count = _integer(spu_unowned_cfg, "reachable_unowned_instruction_count")
         direct_targets = _integer(spu_unowned_cfg, "direct_flow_target_count_in_unowned")
         unowned_images = _integer(spu_unowned_cfg, "elf_images")
+        candidate_overlap = _integer(
+            spu_unowned_cfg, "unowned_instructions_overlapping_candidate_cfg_count")
+        new_count = _integer(
+            spu_unowned_cfg, "new_unowned_instructions_beyond_candidate_cfg_count")
+        new_bytes = _integer(
+            spu_unowned_cfg, "new_unowned_instruction_bytes_beyond_candidate_cfg")
+        combined_union = _integer(
+            spu_unowned_cfg, "candidate_cfg_plus_all_roots_new_instruction_bytes")
         if (unowned_bytes != unowned_count * 4 or unowned_bytes > _integer(spu_elf, "scanned_bytes")
                 or direct_targets > unowned_count
+                or candidate_overlap + new_count != unowned_count or new_bytes != new_count * 4
+                or combined_union > _integer(spu_elf, "scanned_bytes")
                 or _integer(spu_unowned_cfg, "function_boundaries_promoted") != 0
                 or spu_unowned_cfg.get("semantic_code_data_classification") is not False):
             raise CoverageFormatError("SPU all-roots CFG fragments must remain byte-verified and nonboundary evidence")
         metrics["spu"]["all_roots_unowned_instruction_evidence"] = {
             "instruction_bytes": unowned_bytes,
             "instruction_count": unowned_count,
+            "overlap_with_candidate_cfg_bytes": candidate_overlap * 4,
+            "new_disjoint_instruction_bytes": new_bytes,
+            "candidate_cfg_plus_reachable_union_bytes": combined_union,
             "direct_flow_targets": direct_targets,
             "images": unowned_images,
         }
@@ -331,7 +344,7 @@ def render_section(metrics: dict[str, Any]) -> str:
         f"| SPU ELF function-body union | {elf['function_body_percent']:.2f}% | {elf['function_body_bytes']:,} / {elf['scanned_bytes']:,} executable-section bytes across {elf['images']} images, using saved Ghidra body ranges |",
         *([f"| SPU ELF union with supplementary reachable instructions | {spu['elf_reachable_cfg_union']['instruction_percent']:.2f}% | {spu['elf_reachable_cfg_union']['instruction_bytes']:,} / {spu['elf_reachable_cfg_union']['scanned_bytes']:,} bytes; adds {spu['elf_reachable_cfg_union']['new_bytes_after_candidate_cfg_union']:,} verified reachable instruction bytes after CFG candidates, including {spu['elf_reachable_cfg_union'].get('ila_indirect_branch_fragment_bytes', 0):,} from {spu['elf_reachable_cfg_union'].get('ila_indirect_branch_sites', 0)} exact `ila`/branch fragments; {spu['elf_reachable_cfg_union']['function_boundaries_promoted']} function boundaries promoted |"] if "elf_reachable_cfg_union" in spu else []),
         f"| SPU raw-job body union | {raw['function_body_percent']:.2f}% | {raw['function_body_bytes']:,} / {raw['scanned_bytes']:,} blob bytes across {raw['images']} jobs; code/data boundaries are unknown |",
-        *([f"| SPU ELF all-roots unowned CFG evidence | {spu['all_roots_unowned_instruction_evidence']['instruction_bytes']:,} bytes | {spu['all_roots_unowned_instruction_evidence']['instruction_count']:,} byte-verified reachable candidates beyond saved Ghidra bodies, across {spu['all_roots_unowned_instruction_evidence']['images']} images; {spu['all_roots_unowned_instruction_evidence']['direct_flow_targets']:,} are direct-flow targets; may include decoded data; no function boundaries promoted |"] if "all_roots_unowned_instruction_evidence" in spu else []),
+        *([f"| SPU ELF all-roots unowned CFG evidence | {spu['all_roots_unowned_instruction_evidence']['instruction_bytes']:,} bytes observed | {spu['all_roots_unowned_instruction_evidence']['instruction_count']:,} reachable candidate instructions beyond saved bodies across {spu['all_roots_unowned_instruction_evidence']['images']} images; {spu['all_roots_unowned_instruction_evidence']['overlap_with_candidate_cfg_bytes']:,} bytes overlap the existing candidate CFG union, so {spu['all_roots_unowned_instruction_evidence']['new_disjoint_instruction_bytes']:,} bytes are new; combined candidate CFG union {spu['all_roots_unowned_instruction_evidence']['candidate_cfg_plus_reachable_union_bytes']:,} bytes; may include decoded data, no function boundaries promoted |"] if "all_roots_unowned_instruction_evidence" in spu else []),
         *([f"| SPU raw-job literal-read evidence | {spu['raw_job_literal_read_evidence']['read_window_bytes']:,} bytes | Exact LQR read windows from {spu['raw_job_literal_read_evidence']['lqr_instruction_references']:,} instructions across {spu['raw_job_literal_read_evidence']['images']} images; separate evidence, not code coverage or proof of exclusive data |"] if "raw_job_literal_read_evidence" in spu else []),
         f"| HLE import stubs in generated inventory | {hle['generated_inventory_percent']:.2f}% | {hle['generated_inventory_entries']:,} / {hle['total']:,}; separate from game-owned PPU coverage |",
         f"| HLE import stubs with exact Ghidra starts | {hle['exact_ghidra_start_percent']:.2f}% | {hle['exact_ghidra_starts']:,} / {hle['total']:,} exact entry starts |",

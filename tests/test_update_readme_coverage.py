@@ -102,6 +102,10 @@ class PublicCoverageReadmeTests(unittest.TestCase):
             "reachable_unowned_instruction_bytes": 88,
             "reachable_unowned_instruction_count": 22,
             "direct_flow_target_count_in_unowned": 3,
+            "unowned_instructions_overlapping_candidate_cfg_count": 10,
+            "new_unowned_instructions_beyond_candidate_cfg_count": 12,
+            "new_unowned_instruction_bytes_beyond_candidate_cfg": 48,
+            "candidate_cfg_plus_all_roots_new_instruction_bytes": 88,
             "elf_images": 25,
             "function_boundaries_promoted": 0,
             "semantic_code_data_classification": False,
@@ -110,6 +114,8 @@ class PublicCoverageReadmeTests(unittest.TestCase):
         metric = metrics["spu"]["all_roots_unowned_instruction_evidence"]
         self.assertEqual(metric["instruction_bytes"], 88)
         self.assertEqual(metric["instruction_count"], 22)
+        self.assertEqual(metric["new_disjoint_instruction_bytes"], 48)
+        self.assertEqual(metric["candidate_cfg_plus_reachable_union_bytes"], 88)
         section = API.render_section(metrics)
         self.assertIn("88 bytes", section)
         self.assertIn("may include decoded data", section)

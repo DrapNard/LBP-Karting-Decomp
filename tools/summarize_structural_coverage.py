@@ -817,6 +817,8 @@ def summarize_spu_all_roots_unowned(report: dict[str, Any], inputs: dict[str, st
     expected = {
         "all_roots_cfg_sha256": inputs.get("spu_all_roots_cfg"),
         "registry_sha256": inputs.get("spu_registry"),
+        "candidate_cfg_closure_sha256": inputs.get("spu_candidate_cfg_closure"),
+        "direct_flow_target_bytes_sha256": inputs.get("spu_direct_flow_target_bytes"),
         "validator_sha256": inputs.get("spu_all_roots_unowned_validator"),
     }
     if any(value is None or report_inputs.get(key) != value for key, value in expected.items()):
@@ -830,6 +832,10 @@ def summarize_spu_all_roots_unowned(report: dict[str, Any], inputs: dict[str, st
     counts = {key: 0 for key in (
         "reachable_unowned_instruction_count", "reachable_unowned_instruction_bytes",
         "direct_flow_target_count_in_unowned", "unowned_instruction_words_byte_verified")}
+    extra_counts = {key: 0 for key in (
+        "unowned_instructions_overlapping_candidate_cfg_count",
+        "new_unowned_instructions_beyond_candidate_cfg_count",
+        "new_unowned_instruction_bytes_beyond_candidate_cfg")}
     for row in rows:
         if not isinstance(row, dict):
             raise CoverageError("SPU all-roots unowned image row is malformed")
@@ -844,16 +850,24 @@ def summarize_spu_all_roots_unowned(report: dict[str, Any], inputs: dict[str, st
         count, size, direct, checked = (row.get(key) for key in (
             "reachable_unowned_instruction_count", "reachable_unowned_instruction_bytes",
             "direct_flow_target_count_in_unowned", "unowned_instruction_words_byte_verified"))
+        overlap, new_count, new_bytes = (row.get(key) for key in (
+            "unowned_instructions_overlapping_candidate_cfg_count",
+            "new_unowned_instructions_beyond_candidate_cfg_count",
+            "new_unowned_instruction_bytes_beyond_candidate_cfg"))
         if (not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
-                    for value in (count, size, direct, checked))
-                or size != count * 4 or checked != count or direct > count):
+                    for value in (count, size, direct, checked, overlap, new_count, new_bytes))
+                or size != count * 4 or checked != count or direct > count
+                or overlap + new_count != count or new_bytes != new_count * 4):
             raise CoverageError("SPU all-roots unowned instruction counts do not reconcile")
         seen.add(fingerprint)
         for key in counts:
             counts[key] += row[key]
+        for key in extra_counts:
+            extra_counts[key] += row[key]
     declared = report.get("summary", {})
     if (seen != elf_images.keys() or declared.get("elf_images") != len(rows)
             or any(declared.get(key) != value for key, value in counts.items())
+            or any(declared.get(key) != value for key, value in extra_counts.items())
             or declared.get("function_boundaries_promoted") != 0):
         raise CoverageError("SPU all-roots unowned image set or aggregate totals do not reconcile")
     scanned = (byte_coverage or {}).get("elf", {}).get("scanned_bytes", 0)
@@ -861,11 +875,21 @@ def summarize_spu_all_roots_unowned(report: dict[str, Any], inputs: dict[str, st
         raise CoverageError("SPU all-roots evidence requires verified ELF byte-scan coverage")
     if counts["reachable_unowned_instruction_bytes"] > scanned:
         raise CoverageError("SPU all-roots unowned instruction evidence exceeds ELF scan scope")
+    candidate_union = declared.get("candidate_cfg_instruction_union_bytes")
+    combined_union = declared.get("candidate_cfg_plus_all_roots_new_instruction_bytes")
+    if (not isinstance(candidate_union, int) or not isinstance(combined_union, int)
+            or combined_union != candidate_union + extra_counts["new_unowned_instruction_bytes_beyond_candidate_cfg"]
+            or combined_union > scanned):
+        raise CoverageError("SPU CFG instruction-evidence union does not reconcile")
     return {
         "elf_images": len(rows),
         **counts,
+        **extra_counts,
+        "candidate_cfg_instruction_union_bytes": candidate_union,
+        "candidate_cfg_plus_all_roots_new_instruction_bytes": combined_union,
         "percent_of_spu_elf_executable_bytes": round(
             100 * counts["reachable_unowned_instruction_bytes"] / scanned, 6) if scanned else None,
+        "combined_union_percent_of_spu_elf_executable_bytes": round(100 * combined_union / scanned, 6),
         "function_boundaries_promoted": 0,
         "semantic_code_data_classification": False,
         "interpretation": report.get("interpretation"),
