@@ -807,6 +807,71 @@ def summarize_spu_literal_data(report: dict[str, Any], inputs: dict[str, str],
     }
 
 
+def summarize_spu_all_roots_unowned(report: dict[str, Any], inputs: dict[str, str],
+                                    spu_images: list[dict[str, Any]],
+                                    byte_coverage: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate byte-checked CFG fragments without promoting functions."""
+    if report.get("schema") != "lbpk.spu-all-roots-unowned-instruction-audit.v1":
+        raise CoverageError("unsupported SPU all-roots unowned-instruction audit")
+    report_inputs = report.get("inputs", {})
+    expected = {
+        "all_roots_cfg_sha256": inputs.get("spu_all_roots_cfg"),
+        "registry_sha256": inputs.get("spu_registry"),
+        "validator_sha256": inputs.get("spu_all_roots_unowned_validator"),
+    }
+    if any(value is None or report_inputs.get(key) != value for key, value in expected.items()):
+        raise CoverageError("SPU all-roots unowned audit is stale or joined to different source evidence")
+    elf_images = {str(row.get("fingerprint", "")).upper(): row for row in spu_images
+                  if row.get("kind") == "elf"}
+    rows = report.get("images")
+    if not isinstance(rows, list):
+        raise CoverageError("SPU all-roots unowned audit has no image rows")
+    seen: set[str] = set()
+    counts = {key: 0 for key in (
+        "reachable_unowned_instruction_count", "reachable_unowned_instruction_bytes",
+        "direct_flow_target_count_in_unowned", "unowned_instruction_words_byte_verified")}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise CoverageError("SPU all-roots unowned image row is malformed")
+        fingerprint = str(row.get("fingerprint", "")).upper()
+        image = elf_images.get(fingerprint)
+        if image is None or fingerprint in seen:
+            raise CoverageError("SPU all-roots unowned audit has duplicate or unknown ELF identity")
+        artifact = image.get("observed_artifact", {})
+        if (row.get("image_id") != image.get("image_id")
+                or row.get("source_sha256") != artifact.get("sha256")):
+            raise CoverageError("SPU all-roots unowned audit ELF identity is stale")
+        count, size, direct, checked = (row.get(key) for key in (
+            "reachable_unowned_instruction_count", "reachable_unowned_instruction_bytes",
+            "direct_flow_target_count_in_unowned", "unowned_instruction_words_byte_verified"))
+        if (not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                    for value in (count, size, direct, checked))
+                or size != count * 4 or checked != count or direct > count):
+            raise CoverageError("SPU all-roots unowned instruction counts do not reconcile")
+        seen.add(fingerprint)
+        for key in counts:
+            counts[key] += row[key]
+    declared = report.get("summary", {})
+    if (seen != elf_images.keys() or declared.get("elf_images") != len(rows)
+            or any(declared.get(key) != value for key, value in counts.items())
+            or declared.get("function_boundaries_promoted") != 0):
+        raise CoverageError("SPU all-roots unowned image set or aggregate totals do not reconcile")
+    scanned = (byte_coverage or {}).get("elf", {}).get("scanned_bytes", 0)
+    if not isinstance(scanned, int) or scanned < 1:
+        raise CoverageError("SPU all-roots evidence requires verified ELF byte-scan coverage")
+    if counts["reachable_unowned_instruction_bytes"] > scanned:
+        raise CoverageError("SPU all-roots unowned instruction evidence exceeds ELF scan scope")
+    return {
+        "elf_images": len(rows),
+        **counts,
+        "percent_of_spu_elf_executable_bytes": round(
+            100 * counts["reachable_unowned_instruction_bytes"] / scanned, 6) if scanned else None,
+        "function_boundaries_promoted": 0,
+        "semantic_code_data_classification": False,
+        "interpretation": report.get("interpretation"),
+    }
+
+
 def summarize_spu_ila_indirect_branch_fragments(
     report: dict[str, Any], inputs: dict[str, str], spu: dict[str, Any],
     byte_coverage: dict[str, Any] | None, all_roots_cfg: dict[str, Any] | None,
@@ -1991,6 +2056,7 @@ def summarize(
     spu_ila_indirect_branch_fragments: dict[str, Any] | None = None,
     ppu_hle_stub_boundaries: dict[str, Any] | None = None,
     spu_literal_data: dict[str, Any] | None = None,
+    spu_all_roots_unowned: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ppu = inventory.get("summary", {})
     if not isinstance(ppu, dict):
@@ -2257,6 +2323,10 @@ def summarize(
     spu_literal_data_summary = None
     if spu_literal_data is not None:
         spu_literal_data_summary = summarize_spu_literal_data(spu_literal_data, inputs, spu_images)
+    spu_all_roots_unowned_summary = None
+    if spu_all_roots_unowned is not None:
+        spu_all_roots_unowned_summary = summarize_spu_all_roots_unowned(
+            spu_all_roots_unowned, inputs, spu_images, spu_byte_coverage)
     spu_byte_coverage = None
     if spu_body_decode is not None:
         if spu_body_decode.get("schema") != "lbpk.spu-body-decode-correlation.v1":
@@ -3209,6 +3279,7 @@ def summarize(
             "pointer_root_supplementary_boundaries": spu_pointer_root_boundary_summary,
             "ila_indirect_branch_reachability": spu_ila_indirect_branch_summary,
             "literal_read_evidence": spu_literal_data_summary,
+            "all_roots_unowned_instruction_evidence": spu_all_roots_unowned_summary,
         },
         "interpretation_limits": [
             "Generated PPU function count measures code emission, not successful semantic decompilation.",
@@ -3296,6 +3367,8 @@ def main() -> int:
                         help="optional hash-joined reachable SPU instruction fragments from exact adjacent ila/indirect-branch pairs")
     parser.add_argument("--spu-literal-data", type=Path,
                         help="optional hash-joined SPU LQR literal-read windows, separate from code coverage")
+    parser.add_argument("--spu-all-roots-unowned", type=Path,
+                        help="optional byte-verified SPU ELF all-roots CFG fragments outside saved function bodies")
     parser.add_argument("--spu-additional-root-bodies", type=Path,
                         help="optional second body report, unioned after cross-report overlap checks")
     parser.add_argument("--spu-additional-root-report", type=Path,
@@ -3421,6 +3494,11 @@ def main() -> int:
         paths["spu_literal_data_validator"] = (ROOT / "tools/audit_spu_literal_data.py").resolve()
         paths["spu_literal_data_decoder"] = (ROOT / "ps3recomp/tools/spu_disasm.py").resolve()
         paths["spu_raw_unknown_audit"] = (ROOT / "build/private/spu_raw_unknown_word_audit.json").resolve()
+    if args.spu_all_roots_unowned is not None:
+        if args.spu_all_roots_cfg is None:
+            parser.error("--spu-all-roots-unowned requires --spu-all-roots-cfg")
+        paths["spu_all_roots_unowned"] = args.spu_all_roots_unowned.resolve()
+        paths["spu_all_roots_unowned_validator"] = (ROOT / "tools/audit_spu_all_roots_unowned.py").resolve()
     evidence_linear_paths = (args.spu_linear_flow_evidence_cfg_closure,
                              args.spu_linear_flow_evidence_all_roots_cfg,
                              args.spu_linear_flow_evidence_direct_flow_bytes)
@@ -3493,7 +3571,9 @@ def main() -> int:
                            if "spu_ila_indirect_branch_fragments" in paths else None,
                            load_json(paths["ppu_hle_stub_boundaries"])
                            if "ppu_hle_stub_boundaries" in paths else None,
-                           load_json(paths["spu_literal_data"]) if "spu_literal_data" in paths else None)
+                           load_json(paths["spu_literal_data"]) if "spu_literal_data" in paths else None,
+                           load_json(paths["spu_all_roots_unowned"])
+                           if "spu_all_roots_unowned" in paths else None)
     except CoverageError as exc:
         parser.error(str(exc))
     output.parent.mkdir(parents=True, exist_ok=True)

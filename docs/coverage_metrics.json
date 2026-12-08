@@ -39,6 +39,12 @@
   },
   "schema": "lbpk.public-structural-coverage.v1",
   "spu": {
+    "all_roots_unowned_instruction_evidence": {
+      "direct_flow_targets": 210,
+      "images": 25,
+      "instruction_bytes": 25588,
+      "instruction_count": 6397
+    },
     "elf_images": {
       "decoder_recognized_bytes": 1203384,
       "decoder_recognized_percent": 100.0,

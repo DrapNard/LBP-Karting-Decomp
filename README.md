@@ -31,6 +31,7 @@ This aggregate snapshot is generated locally from the selected hash-pinned analy
 | SPU ELF function-body union | 65.32% | 786,088 / 1,203,384 executable-section bytes across 25 images, using saved Ghidra body ranges |
 | SPU ELF union with supplementary reachable instructions | 68.41% | 823,280 / 1,203,384 bytes; adds 17,900 verified reachable instruction bytes after CFG candidates, including 636 from 4 exact `ila`/branch fragments; 0 function boundaries promoted |
 | SPU raw-job body union | 87.23% | 98,372 / 112,768 blob bytes across 15 jobs; code/data boundaries are unknown |
+| SPU ELF all-roots unowned CFG evidence | 25,588 bytes | 6,397 byte-verified reachable candidates beyond saved Ghidra bodies, across 25 images; 210 are direct-flow targets; may include decoded data; no function boundaries promoted |
 | SPU raw-job literal-read evidence | 1,984 bytes | Exact LQR read windows from 170 instructions across 15 images; separate evidence, not code coverage or proof of exclusive data |
 | HLE import stubs in generated inventory | 100.00% | 459 / 459; separate from game-owned PPU coverage |
 | HLE import stubs with exact Ghidra starts | 96.08% | 441 / 459 exact entry starts |

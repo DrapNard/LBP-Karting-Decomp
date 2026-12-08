@@ -96,6 +96,25 @@ class PublicCoverageReadmeTests(unittest.TestCase):
         self.assertIn("1,984 bytes", section)
         self.assertIn("not code coverage or proof of exclusive data", section)
 
+    def test_publishes_all_roots_spu_fragments_without_promoting_boundaries(self):
+        report = sample_report()
+        report["spu"]["all_roots_unowned_instruction_evidence"] = {
+            "reachable_unowned_instruction_bytes": 88,
+            "reachable_unowned_instruction_count": 22,
+            "direct_flow_target_count_in_unowned": 3,
+            "elf_images": 25,
+            "function_boundaries_promoted": 0,
+            "semantic_code_data_classification": False,
+        }
+        metrics = API.public_metrics(report)
+        metric = metrics["spu"]["all_roots_unowned_instruction_evidence"]
+        self.assertEqual(metric["instruction_bytes"], 88)
+        self.assertEqual(metric["instruction_count"], 22)
+        section = API.render_section(metrics)
+        self.assertIn("88 bytes", section)
+        self.assertIn("may include decoded data", section)
+        self.assertIn("no function boundaries promoted", section)
+
     def test_rejects_inconsistent_function_start_partition(self):
         report = sample_report()
         report["ppu"]["function_start_provenance"]["generated_only_unconfirmed_candidates"] = 1
