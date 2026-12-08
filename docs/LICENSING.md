@@ -11,11 +11,11 @@ the repository's contributors request a different copyright notice.
 
 ## `ps3recomp` submodule
 
-`ps3recomp/` is a Git submodule pinned to an upstream revision. It has its own
-MIT license and copyright notice from Ned Heller / sp00nznet. The root MIT
-notice does not replace that notice. When changing the submodule pointer,
-publish only a clean upstream commit that is represented by the root gitlink;
-do not publish uncommitted submodule work or backup files.
+`ps3recomp/` is a Git submodule pinned to public upstream commit
+`e85647a33ce5f9391788f0e3f52ab395a7fe6a89`. It has its own MIT license and
+copyright notice from Ned Heller / sp00nznet. The root MIT notice does not
+replace that notice. When changing the submodule pointer, use a publicly
+fetchable commit represented by the root gitlink.
 
 ## Game material and generated output
 

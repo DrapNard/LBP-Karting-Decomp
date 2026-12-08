@@ -50,11 +50,11 @@ publication staging area.
 8. Review the final tree from a clean clone before tagging or announcing a
    release. Never upload the development worktree wholesale.
 
-## Current preparation caveat
+## Current release limits
 
-The repository policy identifies LBPK-specific registries and detailed
-game-derived reports as private, while several such paths are currently
-tracked. The working tree and the `ps3recomp` submodule also contain local
-modifications. The current index checker reports private tracked files and a
-dirty submodule. Until a clean, history-sanitized publication tree passes the
-checker, the repository is not ready for public upload.
+The public tree contains neither the game ELF nor generated PPU/SPU sources, so
+it does not produce a playable LBPK build by itself. The saved coverage table
+is an aggregate snapshot from local analysis; GitHub CI checks that the
+README matches the snapshot but cannot rerun analysis without the local game
+image. Do not describe the repository as a complete decompilation or a tested
+game release.

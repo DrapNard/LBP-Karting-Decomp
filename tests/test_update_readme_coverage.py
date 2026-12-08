@@ -35,6 +35,14 @@ def sample_report():
                     "remaining_ghidra_unclassified_bytes_after_cfg": 50,
                 },
             },
+            "function_start_provenance": {
+                "generated_candidate_denominator": 9,
+                "opd_confirmed_starts": 5,
+                "ghidra_additional_starts_not_in_opd": 2,
+                "generated_only_unconfirmed_candidates": 2,
+                "generated_only_hle_import_stubs_with_exact_elf_table_evidence": 1,
+                "partition_complete": True,
+            },
         },
         "spu": {"structural_byte_coverage": {
             "elf": {"images": 2, "scanned_bytes": 100, "ghidra_function_body_union_bytes": 60,
@@ -55,20 +63,129 @@ class PublicCoverageReadmeTests(unittest.TestCase):
         metrics = API.public_metrics(sample_report())
         self.assertEqual(metrics["ppu"]["verified_instruction_evidence_percent_of_ghidra_blocks"], 90.0)
         self.assertEqual(metrics["ppu"]["verified_instruction_evidence_percent_of_elf_pf_x"], 45.0)
+        self.assertEqual(metrics["ppu"]["exact_ghidra_start_matches"], 7)
+        self.assertEqual(metrics["ppu"]["generated_only_unconfirmed_starts"], 2)
         self.assertEqual(metrics["spu"]["elf_images"]["function_body_percent"], 60.0)
         self.assertEqual(metrics["hle_import_stubs"]["exact_ghidra_start_percent"], 75.0)
+        self.assertEqual(metrics["hle_import_stubs"]["identified_import_start_percent"], 100.0)
         serialized = json.dumps(metrics)
         self.assertNotIn("addresses", serialized)
         self.assertNotIn("fingerprint", serialized)
         section = API.render_section(metrics)
         self.assertIn("not a single decompilation", section)
         self.assertIn("60.00%", section)
+        self.assertIn("77.78%", section)
+        self.assertIn("4 exact entry starts", section)
+
+    def test_rejects_inconsistent_function_start_partition(self):
+        report = sample_report()
+        report["ppu"]["function_start_provenance"]["generated_only_unconfirmed_candidates"] = 1
+        with self.assertRaisesRegex(API.CoverageFormatError, "provenance partition"):
+            API.public_metrics(report)
 
     def test_rejects_inconsistent_cfg_byte_total(self):
         report = sample_report()
         report["ppu"]["generated_only_start_entry_word_checks"][
             "generated_entry_cfg_reachability"]["reachable_all_three_decoder_bytes"] = 199
         with self.assertRaisesRegex(API.CoverageFormatError, "inconsistent"):
+            API.public_metrics(report)
+
+    def test_publishes_separate_supplementary_spu_union_without_promoting_functions(self):
+        report = sample_report()
+        report["spu"]["candidate_body_cfg_closure"] = {
+            "saved_body_union_plus_cfg_closed_partial_and_branch_target_bytes": 70,
+            "supplementary_instruction_byte_union_with_code_initialized_entry_fragments": 75,
+        }
+        report["spu"]["direct_flow_target_instruction_bytes"] = {
+            "candidate_union_plus_new_reachable_unowned_instructions_bytes": 82,
+            "reachable_unowned_instruction_count": 3,
+            "reachable_unowned_instruction_bytes": 12,
+            "reachable_unowned_new_supplemental_instruction_bytes": 7,
+            "function_boundaries_promoted": 0,
+        }
+        metrics = API.public_metrics(report)
+        self.assertEqual(metrics["spu"]["elf_reachable_cfg_union"]["instruction_percent"], 82.0)
+        self.assertEqual(metrics["spu"]["elf_reachable_cfg_union"]["new_bytes_after_candidate_cfg_union"], 7)
+        rendered = API.render_section(metrics)
+        self.assertIn("supplementary reachable instructions", rendered)
+        self.assertIn("adds 7 reachable instruction bytes", rendered)
+        self.assertIn("0 new function boundaries", rendered)
+
+    def test_includes_bounded_switch_cfg_without_claiming_boundaries(self):
+        report = sample_report()
+        cfg = report["ppu"]["generated_only_start_entry_word_checks"]["generated_entry_cfg_reachability"]
+        cfg["instruction_evidence_bytes_including_reachable_cfg"] = 920
+        cfg["additional_bounded_switch_cfg_bytes"] = 20
+        cfg["combined_reachable_cfg_bytes"] = 220
+        cfg["remaining_ghidra_unclassified_bytes_after_cfg"] = 30
+        report["ppu"]["generated_only_start_entry_word_checks"]["bounded_switch_table_reachability"] = {
+            "newly_reachable_instruction_bytes": 20,
+            "newly_classified_unclassified_table_data_bytes": 8,
+            "resolved_switch_table_count": 2,
+            "prior_cfg_overlap_instruction_count": 0,
+            "function_boundaries_promoted": 0,
+        }
+        metrics = API.public_metrics(report)
+        self.assertEqual(metrics["ppu"]["verified_instruction_evidence_bytes"], 920)
+        self.assertEqual(metrics["ppu"]["bounded_switch_table_reachable_bytes"], 20)
+        self.assertEqual(metrics["ppu"]["bounded_switch_table_count"], 2)
+        self.assertEqual(metrics["ppu"]["bounded_switch_table_data_bytes"], 8)
+        serialized = json.dumps(metrics)
+        self.assertNotIn("dispatch_pc", serialized)
+        self.assertIn("adds 20 reachable instruction bytes and separately validates 8 table-data bytes",
+                      API.render_section(metrics))
+
+    def test_includes_reachable_indirect_switch_cfg_in_union(self):
+        report = sample_report()
+        cfg = report["ppu"]["generated_only_start_entry_word_checks"][
+            "generated_entry_cfg_reachability"]
+        cfg.update({
+            "instruction_evidence_bytes_including_reachable_cfg": 932,
+            "additional_bounded_switch_cfg_bytes": 20,
+            "combined_reachable_cfg_bytes": 232,
+            "reachable_indirect_switch_bytes": 12,
+            "remaining_ghidra_unclassified_bytes_after_cfg_and_switch_data": 25,
+        })
+        report["ppu"]["generated_only_start_entry_word_checks"][
+            "bounded_switch_table_reachability"] = {
+                "newly_reachable_instruction_bytes": 20,
+                "newly_classified_unclassified_table_data_bytes": 8,
+                "resolved_switch_table_count": 2,
+                "prior_cfg_overlap_instruction_count": 0,
+                "function_boundaries_promoted": 0,
+            }
+        report["ppu"]["reachable_indirect_switches"] = {
+            "new_disjoint_instruction_bytes": 12,
+            "new_disjoint_instruction_count": 3,
+            "newly_classified_unclassified_table_data_bytes": 4,
+            "validated_switch_table_count": 1,
+            "canonical_function_boundaries_promoted": 0,
+        }
+        metrics = API.public_metrics(report)
+        self.assertEqual(metrics["ppu"]["verified_instruction_evidence_bytes"], 932)
+        self.assertEqual(metrics["ppu"]["bounded_switch_table_reachable_bytes"], 32)
+        self.assertEqual(metrics["ppu"]["bounded_switch_table_count"], 3)
+        self.assertEqual(metrics["ppu"]["bounded_switch_table_data_bytes"], 12)
+        self.assertEqual(metrics["ppu"]["ghidra_unclassified_bytes_after_cfg"], 25)
+        self.assertIn("adds 32 reachable instruction bytes and separately validates 12 table-data bytes",
+                      API.render_section(metrics))
+
+    def test_rejects_bounded_switch_cfg_boundary_claim(self):
+        report = sample_report()
+        checks = report["ppu"]["generated_only_start_entry_word_checks"]
+        checks["bounded_switch_table_reachability"] = {
+            "newly_reachable_instruction_bytes": 20,
+            "newly_classified_unclassified_table_data_bytes": 8,
+            "resolved_switch_table_count": 2,
+            "prior_cfg_overlap_instruction_count": 0,
+            "function_boundaries_promoted": 1,
+        }
+        checks["generated_entry_cfg_reachability"].update({
+            "instruction_evidence_bytes_including_reachable_cfg": 920,
+            "additional_bounded_switch_cfg_bytes": 20,
+            "combined_reachable_cfg_bytes": 220,
+        })
+        with self.assertRaisesRegex(API.CoverageFormatError, "bounded-switch CFG"):
             API.public_metrics(report)
 
     def test_replaces_only_one_marker_pair(self):

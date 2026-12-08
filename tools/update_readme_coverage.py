@@ -42,23 +42,63 @@ def public_metrics(report: dict[str, Any]) -> dict[str, Any]:
     ppu = report.get("ppu", {})
     checks = ppu.get("generated_only_start_entry_word_checks", {})
     cfg = checks.get("generated_entry_cfg_reachability", {})
+    bounded_switch = checks.get("bounded_switch_table_reachability", {})
+    indirect_switches = ppu.get("reachable_indirect_switches", {})
     accounting = ppu.get("structural_byte_accounting", {})
+    start_provenance = ppu.get("function_start_provenance", {})
     spu = report.get("spu", {}).get("structural_byte_coverage", {})
     spu_elf, spu_raw = spu.get("elf", {}), spu.get("raw_job", {})
+    spu_candidates = report.get("spu", {}).get("candidate_body_cfg_closure")
+    spu_reachable = report.get("spu", {}).get("direct_flow_target_instruction_bytes")
     hle = report.get("hle_imports", {})
 
     generated_ppu = _integer(ppu, "generated_functions")
     ppu_total = _integer(ppu, "functions_total")
     ppu_exec_bytes = _integer(ppu, "ghidra_listing_executable_block_bytes")
     ppu_instruction_bytes = _integer(accounting, "ghidra_instruction_bytes")
+    base_reachable_cfg_bytes = _integer(cfg, "reachable_all_three_decoder_bytes")
+    bounded_switch_bytes = _integer(bounded_switch, "newly_reachable_instruction_bytes") if bounded_switch else 0
+    bounded_switch_data_bytes = _integer(
+        bounded_switch, "newly_classified_unclassified_table_data_bytes") if bounded_switch else 0
+    indirect_switch_bytes = _integer(
+        indirect_switches, "new_disjoint_instruction_bytes") if indirect_switches else 0
+    indirect_switch_data_bytes = _integer(
+        indirect_switches, "newly_classified_unclassified_table_data_bytes") if indirect_switches else 0
     evidence_bytes = _integer(cfg, "instruction_evidence_bytes_including_reachable_cfg")
-    unclassified_after_cfg = _integer(cfg, "remaining_ghidra_unclassified_bytes_after_cfg")
+    unclassified_key = ("remaining_ghidra_unclassified_bytes_after_cfg_and_switch_data"
+                        if indirect_switches else "remaining_ghidra_unclassified_bytes_after_cfg")
+    unclassified_after_cfg = _integer(cfg, unclassified_key)
     elf_pf_x_bytes = _integer(accounting, "total_bytes")
+    start_total = _integer(start_provenance, "generated_candidate_denominator")
+    opd_starts = _integer(start_provenance, "opd_confirmed_starts")
+    ghidra_additional_starts = _integer(start_provenance, "ghidra_additional_starts_not_in_opd")
+    generated_only_starts = _integer(start_provenance, "generated_only_unconfirmed_candidates")
+    generated_only_hle_table_starts = _integer(
+        start_provenance, "generated_only_hle_import_stubs_with_exact_elf_table_evidence")
 
     if generated_ppu > ppu_total or ppu_instruction_bytes > ppu_exec_bytes:
         raise CoverageFormatError("PPU coverage counts exceed their denominators")
-    if evidence_bytes != ppu_instruction_bytes + _integer(cfg, "reachable_all_three_decoder_bytes"):
+    if (start_total != generated_ppu or start_provenance.get("partition_complete") is not True
+            or opd_starts + ghidra_additional_starts + generated_only_starts != start_total
+            or generated_only_hle_table_starts > generated_only_starts):
+        raise CoverageFormatError("PPU generated-start provenance partition is inconsistent")
+    if evidence_bytes != (ppu_instruction_bytes + base_reachable_cfg_bytes
+                          + bounded_switch_bytes + indirect_switch_bytes):
         raise CoverageFormatError("PPU supplemental CFG byte total is inconsistent")
+    if bounded_switch:
+        if (bounded_switch.get("function_boundaries_promoted") != 0
+                or cfg.get("additional_bounded_switch_cfg_bytes") != bounded_switch_bytes
+                or cfg.get("combined_reachable_cfg_bytes") != (
+                    base_reachable_cfg_bytes + bounded_switch_bytes + indirect_switch_bytes)
+                or _integer(bounded_switch, "prior_cfg_overlap_instruction_count") != 0):
+            raise CoverageFormatError("bounded-switch CFG union or boundary policy is inconsistent")
+    if indirect_switches:
+        if (indirect_switch_bytes != 4 * _integer(
+                indirect_switches, "new_disjoint_instruction_count")
+                or indirect_switches.get("canonical_function_boundaries_promoted") != 0
+                or cfg.get("reachable_indirect_switch_bytes") != indirect_switch_bytes
+                or _integer(indirect_switches, "validated_switch_table_count") < 1):
+            raise CoverageFormatError("reachable indirect-switch byte union or boundary policy is inconsistent")
     if evidence_bytes > ppu_exec_bytes or evidence_bytes > elf_pf_x_bytes:
         raise CoverageFormatError("PPU instruction evidence exceeds its executable-byte scope")
     if ppu_exec_bytes != ppu_instruction_bytes + _integer(accounting, "ghidra_defined_data_bytes") + _integer(accounting, "ghidra_unclassified_bytes"):
@@ -84,16 +124,55 @@ def public_metrics(report: dict[str, Any]) -> dict[str, Any]:
     ghidra_imports = _integer(hle, "exact_ghidra_start_count")
     if generated_imports > stubs or ghidra_imports > stubs:
         raise CoverageFormatError("HLE counts exceed the import-stub population")
+    if ghidra_imports + generated_only_hle_table_starts != stubs:
+        raise CoverageFormatError("HLE Ghidra/table evidence does not cover the exact import inventory")
 
-    return {
+    spu_reachable_public = None
+    if spu_candidates is not None or spu_reachable is not None:
+        if not isinstance(spu_candidates, dict) or not isinstance(spu_reachable, dict):
+            raise CoverageFormatError("SPU supplementary union requires both CFG candidate and reachable-byte reports")
+        scanned = _integer(spu_elf, "scanned_bytes")
+        candidate_union = _integer(
+            spu_candidates, "supplementary_instruction_byte_union_with_code_initialized_entry_fragments")
+        reachable_new = _integer(
+            spu_reachable, "reachable_unowned_new_supplemental_instruction_bytes")
+        reported_union = _integer(
+            spu_reachable, "candidate_union_plus_new_reachable_unowned_instructions_bytes")
+        reachable_count = _integer(spu_reachable, "reachable_unowned_instruction_count")
+        reachable_bytes = _integer(spu_reachable, "reachable_unowned_instruction_bytes")
+        if (reachable_bytes != reachable_count * 4 or candidate_union + reachable_new != reported_union
+                or reported_union > scanned):
+            raise CoverageFormatError("SPU supplementary reachable-instruction union is inconsistent")
+        spu_reachable_public = {
+            "instruction_bytes": reported_union,
+            "scanned_bytes": scanned,
+            "instruction_percent": _percent(reported_union, scanned),
+            "reachable_unowned_instruction_count": reachable_count,
+            "reachable_unowned_instruction_bytes": reachable_bytes,
+            "new_bytes_after_candidate_cfg_union": reachable_new,
+            "function_boundaries_promoted": _integer(spu_reachable, "function_boundaries_promoted"),
+        }
+        if spu_reachable_public["function_boundaries_promoted"] != 0:
+            raise CoverageFormatError("SPU supplementary metric must not promote function boundaries")
+
+    metrics = {
         "schema": STATUS_SCHEMA,
         "ppu": {
             "generated_definitions": generated_ppu,
             "inventory_functions": ppu_total,
             "generated_emission_percent": _percent(generated_ppu, ppu_total),
+            "exact_ghidra_start_matches": opd_starts + ghidra_additional_starts,
+            "exact_ghidra_start_match_percent": _percent(opd_starts + ghidra_additional_starts, start_total),
+            "generated_only_unconfirmed_starts": generated_only_starts,
             "ghidra_executable_block_bytes": ppu_exec_bytes,
             "ghidra_instruction_bytes": ppu_instruction_bytes,
             "verified_instruction_evidence_bytes": evidence_bytes,
+            "bounded_switch_table_reachable_bytes": bounded_switch_bytes + indirect_switch_bytes,
+            "bounded_switch_table_count": (
+                (_integer(bounded_switch, "resolved_switch_table_count") if bounded_switch else 0)
+                + (_integer(indirect_switches, "validated_switch_table_count")
+                   if indirect_switches else 0)),
+            "bounded_switch_table_data_bytes": bounded_switch_data_bytes + indirect_switch_data_bytes,
             "verified_instruction_evidence_percent_of_ghidra_blocks": _percent(evidence_bytes, ppu_exec_bytes),
             "verified_instruction_evidence_percent_of_elf_pf_x": _percent(evidence_bytes, elf_pf_x_bytes),
             "elf_pf_x_bytes": elf_pf_x_bytes,
@@ -109,8 +188,14 @@ def public_metrics(report: dict[str, Any]) -> dict[str, Any]:
             "generated_inventory_percent": _percent(generated_imports, stubs),
             "exact_ghidra_starts": ghidra_imports,
             "exact_ghidra_start_percent": _percent(ghidra_imports, stubs),
+            "exact_elf_table_starts_outside_ghidra": generated_only_hle_table_starts,
+            "identified_import_starts": ghidra_imports + generated_only_hle_table_starts,
+            "identified_import_start_percent": _percent(ghidra_imports + generated_only_hle_table_starts, stubs),
         },
     }
+    if spu_reachable_public is not None:
+        metrics["spu"]["elf_reachable_cfg_union"] = spu_reachable_public
+    return metrics
 
 
 def render_section(metrics: dict[str, Any]) -> str:
@@ -123,19 +208,22 @@ def render_section(metrics: dict[str, Any]) -> str:
         "### Structural coverage snapshot",
         "",
         "These are separate evidence populations, **not a single decompilation or gameplay-completeness percentage**.",
-        "The report is sanitized from the local, hash-pinned analysis; GitHub CI checks that this section matches the versioned numeric snapshot. CI does not need or analyze the game ELF.",
+        "Run `python3 tools/update_readme_coverage.py --summary <local-summary.json>` to refresh this section and its versioned numeric snapshot from local analysis. GitHub Actions verifies that they match; CI does not need or analyze the game ELF.",
         "",
         "| Population | Current evidence | Scope and meaning |",
         "|---|---:|---|",
-        f"| PPU instruction evidence | {ppu['verified_instruction_evidence_percent_of_ghidra_blocks']:.2f}% | {ppu['verified_instruction_evidence_bytes']:,} bytes / {ppu['ghidra_executable_block_bytes']:,} saved Ghidra executable-block bytes; includes supplementary multi-decoder CFG paths |",
-        f"| PPU evidence / executable ELF bytes | {ppu['verified_instruction_evidence_percent_of_elf_pf_x']:.2f}% | Same evidence bytes / {ppu['elf_pf_x_bytes']:,} file-backed ELF `PT_LOAD PF_X` bytes; {ppu['ghidra_unclassified_bytes_after_cfg']:,} Ghidra-block bytes remain unclassified after CFG tracing |",
+        f"| PPU instruction evidence | {ppu['verified_instruction_evidence_percent_of_ghidra_blocks']:.2f}% | {ppu['verified_instruction_evidence_bytes']:,} bytes / {ppu['ghidra_executable_block_bytes']:,} saved Ghidra executable-block bytes; adds {ppu['bounded_switch_table_reachable_bytes']:,} reachable instruction bytes and separately validates {ppu['bounded_switch_table_data_bytes']:,} table-data bytes from {ppu['bounded_switch_table_count']} bounded switches |",
+        f"| PPU evidence / executable ELF bytes | {ppu['verified_instruction_evidence_percent_of_elf_pf_x']:.2f}% | Same instruction-evidence bytes / {ppu['elf_pf_x_bytes']:,} file-backed ELF `PT_LOAD PF_X` bytes; {ppu['ghidra_unclassified_bytes_after_cfg']:,} Ghidra-block bytes remain unclassified after CFG and switch-table evidence |",
         f"| PPU generated definitions | {ppu['generated_emission_percent']:.4f}% | {ppu['generated_definitions']:,} / {ppu['inventory_functions']:,} inventory entries emitted; this is not function-boundary confirmation |",
+        f"| PPU generated starts matched by Ghidra | {ppu['exact_ghidra_start_match_percent']:.2f}% | {ppu['exact_ghidra_start_matches']:,} / {ppu['generated_definitions']:,} exact start matches; {ppu['generated_only_unconfirmed_starts']:,} generated starts remain unconfirmed |",
         f"| SPU ELF function-body union | {elf['function_body_percent']:.2f}% | {elf['function_body_bytes']:,} / {elf['scanned_bytes']:,} executable-section bytes across {elf['images']} images, using saved Ghidra body ranges |",
+        *([f"| SPU ELF union with supplementary reachable instructions | {spu['elf_reachable_cfg_union']['instruction_percent']:.2f}% | {spu['elf_reachable_cfg_union']['instruction_bytes']:,} / {spu['elf_reachable_cfg_union']['scanned_bytes']:,} bytes; adds {spu['elf_reachable_cfg_union']['new_bytes_after_candidate_cfg_union']:,} reachable instruction bytes after CFG candidates, with {spu['elf_reachable_cfg_union']['function_boundaries_promoted']} new function boundaries |"] if "elf_reachable_cfg_union" in spu else []),
         f"| SPU raw-job body union | {raw['function_body_percent']:.2f}% | {raw['function_body_bytes']:,} / {raw['scanned_bytes']:,} blob bytes across {raw['images']} jobs; code/data boundaries are unknown |",
         f"| HLE import stubs in generated inventory | {hle['generated_inventory_percent']:.2f}% | {hle['generated_inventory_entries']:,} / {hle['total']:,}; separate from game-owned PPU coverage |",
         f"| HLE import stubs with exact Ghidra starts | {hle['exact_ghidra_start_percent']:.2f}% | {hle['exact_ghidra_starts']:,} / {hle['total']:,} exact entry starts |",
+        f"| HLE import starts with exact address evidence | {hle['identified_import_start_percent']:.2f}% | {hle['exact_ghidra_starts']:,} Ghidra starts + {hle['exact_elf_table_starts_outside_ghidra']:,} exact ELF import-table addresses outside Ghidra; no body-coverage claim |",
         "",
-        "Decoder agreement and byte coverage do not establish semantic understanding. PPU CFG candidates do not promote new function boundaries; SPU raw-job scans may include data. The versioned snapshot is refreshed from a local report with `python3 tools/update_readme_coverage.py --summary build/analysis/module_coverage_summary_current.json`.",
+        "Decoder agreement and byte coverage do not establish semantic understanding. Supplementary SPU instruction evidence is separate from the canonical function-body union and does not promote new function boundaries; SPU raw-job scans may include data. The versioned snapshot is refreshed from a local report with `python3 tools/update_readme_coverage.py --summary build/analysis/module_coverage_summary_current.json`.",
         END,
     ])
 

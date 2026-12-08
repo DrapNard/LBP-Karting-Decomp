@@ -1,22 +1,31 @@
 {
   "hle_import_stubs": {
+    "exact_elf_table_starts_outside_ghidra": 18,
     "exact_ghidra_start_percent": 96.078431,
     "exact_ghidra_starts": 441,
     "generated_inventory_entries": 459,
     "generated_inventory_percent": 100.0,
+    "identified_import_start_percent": 100.0,
+    "identified_import_starts": 459,
     "total": 459
   },
   "ppu": {
+    "bounded_switch_table_count": 13,
+    "bounded_switch_table_data_bytes": 1352,
+    "bounded_switch_table_reachable_bytes": 13412,
     "elf_pf_x_bytes": 19660964,
+    "exact_ghidra_start_match_percent": 66.774248,
+    "exact_ghidra_start_matches": 39310,
     "generated_definitions": 58870,
     "generated_emission_percent": 99.996603,
+    "generated_only_unconfirmed_starts": 19560,
     "ghidra_executable_block_bytes": 17575992,
     "ghidra_instruction_bytes": 17131164,
-    "ghidra_unclassified_bytes_after_cfg": 208519,
+    "ghidra_unclassified_bytes_after_cfg": 193755,
     "inventory_functions": 58872,
-    "verified_instruction_evidence_bytes": 17330056,
-    "verified_instruction_evidence_percent_of_elf_pf_x": 88.144488,
-    "verified_instruction_evidence_percent_of_ghidra_blocks": 98.600728
+    "verified_instruction_evidence_bytes": 17343468,
+    "verified_instruction_evidence_percent_of_elf_pf_x": 88.212704,
+    "verified_instruction_evidence_percent_of_ghidra_blocks": 98.677036
   },
   "schema": "lbpk.public-structural-coverage.v1",
   "spu": {
@@ -26,6 +35,15 @@
       "function_body_bytes": 786088,
       "function_body_percent": 65.323122,
       "images": 25,
+      "scanned_bytes": 1203384
+    },
+    "elf_reachable_cfg_union": {
+      "function_boundaries_promoted": 0,
+      "instruction_bytes": 811676,
+      "instruction_percent": 67.449459,
+      "new_bytes_after_candidate_cfg_union": 6296,
+      "reachable_unowned_instruction_bytes": 25588,
+      "reachable_unowned_instruction_count": 6397,
       "scanned_bytes": 1203384
     },
     "raw_job_images": {

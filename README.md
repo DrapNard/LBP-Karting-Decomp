@@ -18,19 +18,22 @@ has been fully decompiled or that a complete playable build is available.
 ### Structural coverage snapshot
 
 These are separate evidence populations, **not a single decompilation or gameplay-completeness percentage**.
-The report is sanitized from the local, hash-pinned analysis; GitHub CI checks that this section matches the versioned numeric snapshot. CI does not need or analyze the game ELF.
+Run `python3 tools/update_readme_coverage.py --summary <local-summary.json>` to refresh this section and its versioned numeric snapshot from local analysis. GitHub Actions verifies that they match; CI does not need or analyze the game ELF.
 
 | Population | Current evidence | Scope and meaning |
 |---|---:|---|
-| PPU instruction evidence | 98.60% | 17,330,056 bytes / 17,575,992 saved Ghidra executable-block bytes; includes supplementary multi-decoder CFG paths |
-| PPU evidence / executable ELF bytes | 88.14% | Same evidence bytes / 19,660,964 file-backed ELF `PT_LOAD PF_X` bytes; 208,519 Ghidra-block bytes remain unclassified after CFG tracing |
+| PPU instruction evidence | 98.68% | 17,343,468 bytes / 17,575,992 saved Ghidra executable-block bytes; adds 13,412 reachable instruction bytes and separately validates 1,352 table-data bytes from 13 bounded switches |
+| PPU evidence / executable ELF bytes | 88.21% | Same instruction-evidence bytes / 19,660,964 file-backed ELF `PT_LOAD PF_X` bytes; 193,755 Ghidra-block bytes remain unclassified after CFG and switch-table evidence |
 | PPU generated definitions | 99.9966% | 58,870 / 58,872 inventory entries emitted; this is not function-boundary confirmation |
+| PPU generated starts matched by Ghidra | 66.77% | 39,310 / 58,870 exact start matches; 19,560 generated starts remain unconfirmed |
 | SPU ELF function-body union | 65.32% | 786,088 / 1,203,384 executable-section bytes across 25 images, using saved Ghidra body ranges |
+| SPU ELF union with supplementary reachable instructions | 67.45% | 811,676 / 1,203,384 bytes; adds 6,296 reachable instruction bytes after CFG candidates, with 0 new function boundaries |
 | SPU raw-job body union | 87.23% | 98,372 / 112,768 blob bytes across 15 jobs; code/data boundaries are unknown |
 | HLE import stubs in generated inventory | 100.00% | 459 / 459; separate from game-owned PPU coverage |
 | HLE import stubs with exact Ghidra starts | 96.08% | 441 / 459 exact entry starts |
+| HLE import starts with exact address evidence | 100.00% | 441 Ghidra starts + 18 exact ELF import-table addresses outside Ghidra; no body-coverage claim |
 
-Decoder agreement and byte coverage do not establish semantic understanding. PPU CFG candidates do not promote new function boundaries; SPU raw-job scans may include data. The versioned snapshot is refreshed from a local report with `python3 tools/update_readme_coverage.py --summary build/analysis/module_coverage_summary_current.json`.
+Decoder agreement and byte coverage do not establish semantic understanding. Supplementary SPU instruction evidence is separate from the canonical function-body union and does not promote new function boundaries; SPU raw-job scans may include data. The versioned snapshot is refreshed from a local report with `python3 tools/update_readme_coverage.py --summary build/analysis/module_coverage_summary_current.json`.
 <!-- structural-coverage:end -->
 
 The snapshot contains aggregate counts only. It omits the ELF hash, guest
@@ -48,16 +51,14 @@ matches the reviewed, versioned aggregate snapshot.
 
 ## Repository contents
 
-- `ps3recomp/` is a Git submodule containing the upstream PS3 recompilation
-  toolkit and runtime.
+- `ps3recomp/` is a Git submodule pinned to the public upstream
+  `sp00nznet/ps3recomp` revision `e85647a`.
 - `tools/` contains LBPK analysis, validation, patch-persistence, and coverage
   tooling.
 - `registry/` contains generic optimizer metadata and the public/private
   registry policy. Game-derived maps remain local.
 - `docs/` contains analysis methodology, contribution rules, and project
   conventions. Detailed game-specific investigations remain local.
-- [`docs/native-media-prototype.md`](docs/native-media-prototype.md) preserves
-  the earlier standalone native-media prototype notes.
 
 ## Local analysis
 
