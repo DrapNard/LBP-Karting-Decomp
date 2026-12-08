@@ -6,12 +6,16 @@ on:
       - README.md
       - docs/coverage_metrics.json
       - tools/update_readme_coverage.py
+      - tests/test_update_readme_coverage.py
       - .github/workflows/docs.yml
   push:
+    branches:
+      - main
     paths:
       - README.md
       - docs/coverage_metrics.json
       - tools/update_readme_coverage.py
+      - tests/test_update_readme_coverage.py
       - .github/workflows/docs.yml
   workflow_dispatch:
 
@@ -19,12 +23,40 @@ permissions:
   contents: read
 
 jobs:
-  coverage-readme:
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-      - name: Verify the README matches the reviewed aggregate snapshot
+      - name: Test the public coverage snapshot generator
+        run: python3 -m unittest discover -s tests -p 'test_update_readme_coverage.py' -q
+      - name: Verify the README matches the public aggregate snapshot
         run: python3 tools/update_readme_coverage.py --check
+
+  refresh-main-readme:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Refresh and verify the README from the aggregate snapshot
+        run: |
+          python3 tools/update_readme_coverage.py
+          python3 tools/update_readme_coverage.py --check
+      - name: Commit README refresh when the snapshot changed
+        run: |
+          if ! git diff --quiet -- README.md; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git commit -m "docs: refresh structural coverage snapshot"
+            git push
+          fi

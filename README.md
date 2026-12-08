@@ -18,22 +18,24 @@ has been fully decompiled or that a complete playable build is available.
 ### Structural coverage snapshot
 
 These are separate evidence populations, **not a single decompilation or gameplay-completeness percentage**.
-Run `python3 tools/update_readme_coverage.py --summary <local-summary.json>` to refresh this section and its versioned numeric snapshot from local analysis. GitHub Actions verifies that they match; CI does not need or analyze the game ELF.
+This aggregate snapshot is generated locally from the selected hash-pinned analysis report; GitHub Actions verifies it against the versioned numeric snapshot. CI does not need or analyze the game ELF.
 
 | Population | Current evidence | Scope and meaning |
 |---|---:|---|
 | PPU instruction evidence | 98.68% | 17,343,468 bytes / 17,575,992 saved Ghidra executable-block bytes; adds 13,412 reachable instruction bytes and separately validates 1,352 table-data bytes from 13 bounded switches |
 | PPU evidence / executable ELF bytes | 88.21% | Same instruction-evidence bytes / 19,660,964 file-backed ELF `PT_LOAD PF_X` bytes; 193,755 Ghidra-block bytes remain unclassified after CFG and switch-table evidence |
 | PPU generated definitions | 99.9966% | 58,870 / 58,872 inventory entries emitted; this is not function-boundary confirmation |
-| PPU generated starts matched by Ghidra | 66.77% | 39,310 / 58,870 exact start matches; 19,560 generated starts remain unconfirmed |
+| PPU generated starts matched by Ghidra | 66.77% | 39,310 / 58,870 exact start matches; 19,560 lack a Ghidra boundary, of which 61 have separate boundary proof and 19,499 remain unconfirmed |
+| PPU supplementary function boundaries | 43 validated | 0.22% of generated starts without a Ghidra boundary; 15,688 body bytes already overlap verified instruction evidence; no canonical boundary promotion |
+| HLE import-stub boundaries missing from Ghidra | 18 validated | Exact ELF import tuples and 14-word PPC64 stubs; 1,008 body bytes already in instruction/CFG evidence; no new bytes or canonical boundary promotion |
 | SPU ELF function-body union | 65.32% | 786,088 / 1,203,384 executable-section bytes across 25 images, using saved Ghidra body ranges |
-| SPU ELF union with supplementary reachable instructions | 67.45% | 811,676 / 1,203,384 bytes; adds 6,296 reachable instruction bytes after CFG candidates, with 0 new function boundaries |
+| SPU ELF union with supplementary reachable instructions | 68.41% | 823,280 / 1,203,384 bytes; adds 17,900 verified reachable instruction bytes after CFG candidates, including 636 from 4 exact `ila`/branch fragments; 0 function boundaries promoted |
 | SPU raw-job body union | 87.23% | 98,372 / 112,768 blob bytes across 15 jobs; code/data boundaries are unknown |
 | HLE import stubs in generated inventory | 100.00% | 459 / 459; separate from game-owned PPU coverage |
 | HLE import stubs with exact Ghidra starts | 96.08% | 441 / 459 exact entry starts |
 | HLE import starts with exact address evidence | 100.00% | 441 Ghidra starts + 18 exact ELF import-table addresses outside Ghidra; no body-coverage claim |
 
-Decoder agreement and byte coverage do not establish semantic understanding. Supplementary SPU instruction evidence is separate from the canonical function-body union and does not promote new function boundaries; SPU raw-job scans may include data. The versioned snapshot is refreshed from a local report with `python3 tools/update_readme_coverage.py --summary build/analysis/module_coverage_summary_current.json`.
+Decoder agreement and byte coverage do not establish semantic understanding. Supplementary PPU boundaries and SPU instruction evidence remain separate from canonical Ghidra function ranges; the PPU bodies overlap verified instruction bytes, and SPU raw-job scans may include data. The versioned snapshot is refreshed from a local report with `python3 tools/update_readme_coverage.py --summary build/analysis/module_coverage_summary_with_ila_indirect_20261208_hle_stubs.json`.
 <!-- structural-coverage:end -->
 
 The snapshot contains aggregate counts only. It omits the ELF hash, guest
@@ -42,7 +44,7 @@ refresh it locally from the private analysis output, run:
 
 ```sh
 python3 tools/update_readme_coverage.py \
-  --summary build/analysis/module_coverage_summary_current.json
+  --summary build/analysis/module_coverage_summary_with_ila_indirect_20261208_hle_stubs.json
 ```
 
 The game ELF and saved Ghidra artifacts are not included in this repository;
@@ -51,22 +53,23 @@ matches the reviewed, versioned aggregate snapshot.
 
 ## Repository contents
 
-- `ps3recomp/` is a Git submodule pinned to the public upstream
-  `sp00nznet/ps3recomp` revision `e85647a`.
+- `ps3recomp/` is a Git submodule containing the upstream PS3 recompilation
+  toolkit and runtime.
 - `tools/` contains LBPK analysis, validation, patch-persistence, and coverage
   tooling.
 - `registry/` contains generic optimizer metadata and the public/private
   registry policy. Game-derived maps remain local.
-- `docs/` contains analysis methodology, contribution rules, and project
-  conventions. Detailed game-specific investigations remain local.
+- `docs/` contains public project methodology and policy documents. Detailed
+  game-specific investigations and prototype notes are kept out of the public
+  tree.
 
 ## Local analysis
 
 Clone the repository with its submodule:
 
 ```sh
-git clone --recurse-submodules <repository-url>
-cd LBPKRecomp
+git clone --recurse-submodules https://github.com/DrapNard/LBP-Karting-Decomp.git
+cd LBP-Karting-Decomp
 ```
 
 Use a legally obtained game dump locally. The ELF, assets, generated PPU/SPU
@@ -97,7 +100,8 @@ adding local game data or generated output.
 ## Contributing and security
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for patches, tests, and data-handling
-rules. Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
+rules, and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community expectations.
+Report security issues privately as described in [`SECURITY.md`](SECURITY.md).
 
 ## License and game data
 

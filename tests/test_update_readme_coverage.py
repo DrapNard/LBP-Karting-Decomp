@@ -76,11 +76,82 @@ class PublicCoverageReadmeTests(unittest.TestCase):
         self.assertIn("60.00%", section)
         self.assertIn("77.78%", section)
         self.assertIn("4 exact entry starts", section)
+        self.assertIn(API.CURRENT_SUMMARY, section)
+        self.assertIn("lack a Ghidra boundary", section)
 
     def test_rejects_inconsistent_function_start_partition(self):
         report = sample_report()
         report["ppu"]["function_start_provenance"]["generated_only_unconfirmed_candidates"] = 1
         with self.assertRaisesRegex(API.CoverageFormatError, "provenance partition"):
+            API.public_metrics(report)
+
+    def test_publishes_supplementary_ppu_boundaries_without_counting_new_bytes(self):
+        report = sample_report()
+        report["ppu"]["supplementary_function_boundary_candidates"] = {
+            "accepted_supplementary_function_boundaries": 2,
+            "accepted_generated_inventory_starts": 2,
+            "accepted_starts_outside_generated_inventory": 0,
+            "accepted_supplementary_body_bytes": 16,
+            "body_bytes_already_in_verified_cfg_instruction_union": 16,
+            "new_disjoint_instruction_bytes": 0,
+            "canonical_function_boundaries_promoted": 0,
+            "verified_callsite_count": 3,
+            "rejected_candidates": 0,
+        }
+        metrics = API.public_metrics(report)
+        ppu = metrics["ppu"]
+        self.assertEqual(ppu["supplementary_boundaries_in_generated_inventory"], 2)
+        self.assertEqual(ppu["supplementary_boundary_percent_of_generated_only_starts"], 100.0)
+        self.assertEqual(ppu["supplementary_boundary_body_bytes"], 16)
+        self.assertEqual(ppu["supplementary_boundary_new_instruction_bytes"], 0)
+        self.assertIn("2 validated", API.render_section(metrics))
+        self.assertIn("16 body bytes already overlap verified instruction evidence", API.render_section(metrics))
+
+    def test_publishes_hle_stub_boundaries_without_inflating_instruction_bytes(self):
+        report = sample_report()
+        ppu = report["ppu"]
+        ppu["supplementary_function_boundary_candidates"] = {
+            "accepted_supplementary_function_boundaries": 1,
+            "accepted_generated_inventory_starts": 1,
+            "accepted_starts_outside_generated_inventory": 0,
+            "accepted_supplementary_body_bytes": 8,
+            "body_bytes_already_in_verified_cfg_instruction_union": 8,
+            "new_disjoint_instruction_bytes": 0,
+            "canonical_function_boundaries_promoted": 0,
+        }
+        ppu["supplementary_hle_stub_function_boundaries"] = {
+            "validated_supplementary_function_boundaries": 1,
+            "validated_import_stub_body_bytes": 56,
+            "body_bytes_already_in_ghidra_instruction_ranges": 0,
+            "body_bytes_in_ghidra_unclassified_ranges": 56,
+            "unclassified_body_bytes_already_reachable_in_generated_cfg": 56,
+            "new_instruction_bytes": 0,
+            "canonical_function_boundaries_promoted": 0,
+            "disjoint_from_other_supplementary_boundary_audits": True,
+        }
+        ppu["function_start_provenance"].update({
+            "generated_only_candidates_with_supplementary_boundary_proof": 2,
+            "generated_only_candidates_remaining_unconfirmed_after_supplementary_boundaries": 0,
+        })
+        metrics = API.public_metrics(report)
+        self.assertEqual(metrics["ppu"]["supplementary_hle_stub_boundaries"], 1)
+        self.assertEqual(metrics["ppu"]["supplementary_hle_stub_body_bytes"], 56)
+        self.assertEqual(metrics["ppu"]["supplementary_confirmed_generated_only_starts"], 2)
+        self.assertEqual(metrics["ppu"]["remaining_unconfirmed_generated_only_starts"], 0)
+        self.assertIn("14-word PPC64 stubs", API.render_section(metrics))
+
+    def test_rejects_supplementary_ppu_byte_or_boundary_promotion(self):
+        report = sample_report()
+        report["ppu"]["supplementary_function_boundary_candidates"] = {
+            "accepted_supplementary_function_boundaries": 1,
+            "accepted_generated_inventory_starts": 1,
+            "accepted_starts_outside_generated_inventory": 0,
+            "accepted_supplementary_body_bytes": 8,
+            "body_bytes_already_in_verified_cfg_instruction_union": 0,
+            "new_disjoint_instruction_bytes": 8,
+            "canonical_function_boundaries_promoted": 1,
+        }
+        with self.assertRaisesRegex(API.CoverageFormatError, "supplementary PPU boundary evidence"):
             API.public_metrics(report)
 
     def test_rejects_inconsistent_cfg_byte_total(self):
@@ -108,8 +179,34 @@ class PublicCoverageReadmeTests(unittest.TestCase):
         self.assertEqual(metrics["spu"]["elf_reachable_cfg_union"]["new_bytes_after_candidate_cfg_union"], 7)
         rendered = API.render_section(metrics)
         self.assertIn("supplementary reachable instructions", rendered)
-        self.assertIn("adds 7 reachable instruction bytes", rendered)
-        self.assertIn("0 new function boundaries", rendered)
+        self.assertIn("adds 7 verified reachable instruction bytes", rendered)
+        self.assertIn("0 function boundaries promoted", rendered)
+
+    def test_prefers_disjoint_ila_fragments_in_the_supplementary_spu_union(self):
+        report = sample_report()
+        report["spu"]["candidate_body_cfg_closure"] = {
+            "supplementary_instruction_byte_union_with_code_initialized_entry_fragments": 75,
+        }
+        report["spu"]["direct_flow_target_instruction_bytes"] = {
+            "candidate_union_plus_new_reachable_unowned_instructions_bytes": 82,
+            "reachable_unowned_instruction_count": 3,
+            "reachable_unowned_instruction_bytes": 12,
+            "reachable_unowned_new_supplemental_instruction_bytes": 7,
+            "function_boundaries_promoted": 0,
+        }
+        report["spu"]["ila_indirect_branch_reachability"] = {
+            "exact_ila_indirect_branch_sites": 1,
+            "reachable_unowned_instruction_bytes": 4,
+            "prior_supplementary_instruction_evidence_union_bytes": 82,
+            "supplementary_instruction_evidence_union_with_ila_fragments_bytes": 86,
+            "function_boundaries_promoted": 0,
+        }
+        metrics = API.public_metrics(report)
+        union = metrics["spu"]["elf_reachable_cfg_union"]
+        self.assertEqual(union["instruction_bytes"], 86)
+        self.assertEqual(union["ila_indirect_branch_fragment_bytes"], 4)
+        self.assertEqual(union["new_bytes_after_candidate_cfg_union"], 11)
+        self.assertIn("including 4 from 1 exact `ila`/branch fragments", API.render_section(metrics))
 
     def test_includes_bounded_switch_cfg_without_claiming_boundaries(self):
         report = sample_report()
