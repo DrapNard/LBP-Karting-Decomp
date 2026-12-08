@@ -66,6 +66,11 @@
       "function_body_percent": 87.233967,
       "images": 15,
       "scanned_bytes": 112768
+    },
+    "raw_job_literal_read_evidence": {
+      "images": 15,
+      "lqr_instruction_references": 170,
+      "read_window_bytes": 1984
     }
   }
 }

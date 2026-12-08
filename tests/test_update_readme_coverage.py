@@ -79,6 +79,23 @@ class PublicCoverageReadmeTests(unittest.TestCase):
         self.assertIn(API.CURRENT_SUMMARY, section)
         self.assertIn("lack a Ghidra boundary", section)
 
+    def test_publishes_lqr_read_evidence_without_claiming_data_exclusivity(self):
+        report = sample_report()
+        report["spu"]["literal_read_evidence"] = {
+            "literal_data_read_bytes_outside_saved_code_evidence": 1984,
+            "lqr_instruction_references": 170,
+            "raw_job_images": 15,
+            "exclusive_data_or_code_free_classification": False,
+            "function_boundaries_promoted": 0,
+        }
+        metrics = API.public_metrics(report)
+        literal = metrics["spu"]["raw_job_literal_read_evidence"]
+        self.assertEqual(literal["read_window_bytes"], 1984)
+        self.assertEqual(literal["lqr_instruction_references"], 170)
+        section = API.render_section(metrics)
+        self.assertIn("1,984 bytes", section)
+        self.assertIn("not code coverage or proof of exclusive data", section)
+
     def test_rejects_inconsistent_function_start_partition(self):
         report = sample_report()
         report["ppu"]["function_start_provenance"]["generated_only_unconfirmed_candidates"] = 1

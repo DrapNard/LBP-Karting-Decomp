@@ -54,6 +54,7 @@ def public_metrics(report: dict[str, Any]) -> dict[str, Any]:
     spu_candidates = report.get("spu", {}).get("candidate_body_cfg_closure")
     spu_reachable = report.get("spu", {}).get("direct_flow_target_instruction_bytes")
     spu_ila = report.get("spu", {}).get("ila_indirect_branch_reachability")
+    spu_literal = report.get("spu", {}).get("literal_read_evidence")
     hle = report.get("hle_imports", {})
 
     generated_ppu = _integer(ppu, "generated_functions")
@@ -275,6 +276,18 @@ def public_metrics(report: dict[str, Any]) -> dict[str, Any]:
     }
     if spu_reachable_public is not None:
         metrics["spu"]["elf_reachable_cfg_union"] = spu_reachable_public
+    if spu_literal is not None:
+        literal_bytes = _integer(spu_literal, "literal_data_read_bytes_outside_saved_code_evidence")
+        literal_refs = _integer(spu_literal, "lqr_instruction_references")
+        literal_images = _integer(spu_literal, "raw_job_images")
+        if (spu_literal.get("exclusive_data_or_code_free_classification") is not False
+                or _integer(spu_literal, "function_boundaries_promoted") != 0):
+            raise CoverageFormatError("SPU LQR reads must remain separate from code/data classification")
+        metrics["spu"]["raw_job_literal_read_evidence"] = {
+            "read_window_bytes": literal_bytes,
+            "lqr_instruction_references": literal_refs,
+            "images": literal_images,
+        }
     return metrics
 
 
@@ -301,6 +314,7 @@ def render_section(metrics: dict[str, Any]) -> str:
         f"| SPU ELF function-body union | {elf['function_body_percent']:.2f}% | {elf['function_body_bytes']:,} / {elf['scanned_bytes']:,} executable-section bytes across {elf['images']} images, using saved Ghidra body ranges |",
         *([f"| SPU ELF union with supplementary reachable instructions | {spu['elf_reachable_cfg_union']['instruction_percent']:.2f}% | {spu['elf_reachable_cfg_union']['instruction_bytes']:,} / {spu['elf_reachable_cfg_union']['scanned_bytes']:,} bytes; adds {spu['elf_reachable_cfg_union']['new_bytes_after_candidate_cfg_union']:,} verified reachable instruction bytes after CFG candidates, including {spu['elf_reachable_cfg_union'].get('ila_indirect_branch_fragment_bytes', 0):,} from {spu['elf_reachable_cfg_union'].get('ila_indirect_branch_sites', 0)} exact `ila`/branch fragments; {spu['elf_reachable_cfg_union']['function_boundaries_promoted']} function boundaries promoted |"] if "elf_reachable_cfg_union" in spu else []),
         f"| SPU raw-job body union | {raw['function_body_percent']:.2f}% | {raw['function_body_bytes']:,} / {raw['scanned_bytes']:,} blob bytes across {raw['images']} jobs; code/data boundaries are unknown |",
+        *([f"| SPU raw-job literal-read evidence | {spu['raw_job_literal_read_evidence']['read_window_bytes']:,} bytes | Exact LQR read windows from {spu['raw_job_literal_read_evidence']['lqr_instruction_references']:,} instructions across {spu['raw_job_literal_read_evidence']['images']} images; separate evidence, not code coverage or proof of exclusive data |"] if "raw_job_literal_read_evidence" in spu else []),
         f"| HLE import stubs in generated inventory | {hle['generated_inventory_percent']:.2f}% | {hle['generated_inventory_entries']:,} / {hle['total']:,}; separate from game-owned PPU coverage |",
         f"| HLE import stubs with exact Ghidra starts | {hle['exact_ghidra_start_percent']:.2f}% | {hle['exact_ghidra_starts']:,} / {hle['total']:,} exact entry starts |",
         f"| HLE import starts with exact address evidence | {hle['identified_import_start_percent']:.2f}% | {hle['exact_ghidra_starts']:,} Ghidra starts + {hle['exact_elf_table_starts_outside_ghidra']:,} exact ELF import-table addresses outside Ghidra; no body-coverage claim |",
