@@ -32,13 +32,34 @@ GHIDRA_TYPE_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+def build_symbol_lookup(classification: dict[str, Any]) -> dict[str, str]:
+    """Build address -> qualified C++ symbol name map from module classification."""
+    lookup: dict[str, str] = {}
+    for fn in classification.get("functions", []):
+        addr = fn.get("address", "").lower()
+        mod = fn.get("module", "unknown")
+        bucket = fn.get("bucket", "unknown")
+        if not addr or bucket == "unknown":
+            continue
+        short = mod[4:].lower() if mod.startswith(("UFG_", "UFG.", "CRT_", "CRT.")) else mod.lower()
+        short = re.sub(r"[^a-z0-9_]", "_", short)
+        lookup[addr] = f"lbpk::{bucket}::{short}::fn_{addr[2:]}"
+    return lookup
+
+
 def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = None) -> str:
-    """Normalize Ghidra C output toward modern C++20 types and nullptr."""
+    """Normalize Ghidra C output toward modern C++20 types, nullptr, and field hints."""
     out = c_code
     for pat, repl in GHIDRA_TYPE_REPLACEMENTS:
         out = pat.sub(repl, out)
     # Replace C-style null pointer casts like (int *)0x0 or (void *)0x0 with nullptr
     out = re.sub(r"\([A-Za-z_][A-Za-z0-9_:<>\s]*\*\)\s*0x0\b", "nullptr", out)
+    # Annotate raw offset dereferences *(T *)(base + 0xNN) with field_NN hint
+    out = re.sub(
+        r"\*\(([^)]+)\*\)\(([^+)]+)\s*\+\s*0x([0-9a-fA-F]+)\)",
+        lambda m: f"/* field_{m.group(3).lower()} */ *({m.group(1)}*)({m.group(2)} + 0x{m.group(3).lower()})",
+        out,
+    )
     # Remove redundant trailing `return;` before closing brace of void functions
     out = re.sub(r"\n\s*return;\s*\n(\})", r"\n\1", out)
     if symbol_map:
@@ -89,6 +110,8 @@ def main() -> int:
     safe_mod = re.sub(r"[^A-Za-z0-9_]", "_", args.module)
     raw_jsonl = args.out_dir / f"{safe_mod}.raw.jsonl"
     out_cpp = args.out_dir / f"{safe_mod}.decompiled.cpp"
+    out_json = args.out_dir / f"{safe_mod}.decompiled.json"
+    symbol_map = build_symbol_lookup(clf)
 
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
         tf.write("\n".join(addrs) + "\n")
@@ -120,20 +143,29 @@ def main() -> int:
         "",
     ]
     ok_count = 0
+    decompiled_records: list[dict[str, Any]] = []
     for line in raw_jsonl.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         rec = json.loads(line)
         if rec.get("status") == "ok":
             ok_count += 1
+            norm_c = normalize_ghidra_c_code(rec["c_code"], symbol_map)
             cpp_lines.append(f"// address: {rec['address']} | ghidra_name: {rec['name']}")
-            cpp_lines.append(normalize_ghidra_c_code(rec["c_code"]))
+            cpp_lines.append(norm_c)
             cpp_lines.append("")
+            decompiled_records.append({
+                "address": rec["address"],
+                "name": rec["name"],
+                "signature": rec.get("signature", ""),
+                "normalized_c": norm_c,
+            })
         else:
             cpp_lines.append(f"// address: {rec.get('address')} | status: {rec.get('status')} ({rec.get('error', '')})")
             cpp_lines.append("")
 
     out_cpp.write_text("\n".join(cpp_lines), encoding="utf-8")
+    out_json.write_text(json.dumps({"module": args.module, "functions": decompiled_records}, indent=2) + "\n", encoding="utf-8")
     print(f"Decompiled {ok_count}/{len(addrs)} functions for {args.module} -> {out_cpp}")
     return 0
 

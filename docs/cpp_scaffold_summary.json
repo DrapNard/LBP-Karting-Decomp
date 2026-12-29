@@ -4,6 +4,7 @@
   "header_count": 800,
   "source_count": 727,
   "header_only_classes": 71,
+  "decompiled_bodies_injected": 12,
   "cmake_targets": {
     "lbpk_crt": 24,
     "lbpk_fallback": 11,

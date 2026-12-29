@@ -144,6 +144,7 @@ def build_scaffold(
     classification: dict[str, Any],
     rtti_data: dict[str, Any],
     inventory: dict[str, Any] | None = None,
+    decompiled_by_addr: dict[str, dict[str, Any]] | None = None,
     include_unknown: bool = False,
     max_funcs_per_file: int = 250,
 ) -> dict[str, Any]:
@@ -440,7 +441,16 @@ def build_scaffold(
                 if callers or callees:
                     src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
                 src_lines.append(f"void {fn_name}() {{")
-                src_lines.append("    // TODO: decompile function body")
+                dec = (decompiled_by_addr or {}).get(addr)
+                if dec and dec.get("normalized_c"):
+                    src_lines.append("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")
+                    for dl in dec["normalized_c"].splitlines():
+                        src_lines.append(f"    {dl}" if dl else "")
+                    src_lines.append("#else")
+                    src_lines.append("    // TODO: port Ghidra draft above to native C++20")
+                    src_lines.append("#endif")
+                else:
+                    src_lines.append("    // TODO: decompile function body")
                 src_lines.append("}")
                 src_lines.append("")
             src_lines.append(f"}} // namespace {ns_name}")
@@ -521,6 +531,7 @@ def build_scaffold(
         "header_count": sum(1 for k in files if k.endswith(".hpp")),
         "source_count": total_sources,
         "header_only_classes": header_only_classes,
+        "decompiled_bodies_injected": len(decompiled_by_addr or {}),
         "cmake_targets": {k: len(v) for k, v in sorted(cmake_targets.items())},
         "total_classes_emitted": len(class_info),
         "total_function_stubs_emitted": sum(v["functions"] for v in subdir_counts.values()),
@@ -566,6 +577,7 @@ def main() -> int:
     parser.add_argument("--classification", type=Path, default=root / "build/private/ppu_module_classification.json")
     parser.add_argument("--rtti", type=Path, default=root / "build/private/rtti_vtables.json")
     parser.add_argument("--inventory", type=Path, default=root / "build/analysis/code_inventory.json")
+    parser.add_argument("--decompiled-dir", type=Path, default=root / "build/private/decompiled_ghidra")
     parser.add_argument("--out-dir", type=Path, default=root / "build/private/decompiled_scaffold")
     parser.add_argument("--summary-out", type=Path, default=root / "docs/cpp_scaffold_summary.json")
     parser.add_argument("--max-funcs-per-file", type=int, default=250)
@@ -576,10 +588,19 @@ def main() -> int:
     rtti_data = json.loads(args.rtti.read_text(encoding="utf-8"))
     inventory = json.loads(args.inventory.read_text(encoding="utf-8")) if args.inventory.is_file() else None
 
+    decompiled_by_addr: dict[str, dict[str, Any]] = {}
+    if args.decompiled_dir.is_dir():
+        for jf in sorted(args.decompiled_dir.glob("*.decompiled.json")):
+            data = json.loads(jf.read_text(encoding="utf-8"))
+            for item in data.get("functions", []):
+                if item.get("address"):
+                    decompiled_by_addr[item["address"]] = item
+
     result = build_scaffold(
         classification,
         rtti_data,
         inventory,
+        decompiled_by_addr=decompiled_by_addr,
         include_unknown=args.include_unknown,
         max_funcs_per_file=args.max_funcs_per_file,
     )
