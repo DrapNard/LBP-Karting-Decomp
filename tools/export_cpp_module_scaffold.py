@@ -314,6 +314,11 @@ def build_scaffold(
         "[[nodiscard]] constexpr u32 align_up(u32 value, u32 alignment) noexcept {",
         "    return (value + alignment - 1U) & ~(alignment - 1U);",
         "}",
+        "[[nodiscard]] constexpr u64 zext48(u32 v) noexcept { return static_cast<u64>(v); }",
+        "[[nodiscard]] constexpr s64 sext48(s32 v) noexcept { return static_cast<s64>(v); }",
+        "[[nodiscard]] constexpr u64 concat44(u32 hi, u32 lo) noexcept {",
+        "    return (static_cast<u64>(hi) << 32) | static_cast<u64>(lo);",
+        "}",
         "} // namespace lbpk",
         "",
     ])

@@ -79,6 +79,10 @@ def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = Non
         out = re.sub(r"\bparam_1\b", "self", out)
     out = re.sub(r"\bparam_(\d+)\b", lambda m: f"arg{int(m.group(1)) - 1}", out)
     out = re.sub(r"\b([a-z]{1,3})Var(\d+)\b", lambda m: f"{m.group(1)}_{m.group(2)}", out)
+    # Normalize common Ghidra pcode intrinsics to lbpk:: helpers
+    out = re.sub(r"\bZEXT48\b", "lbpk::zext48", out)
+    out = re.sub(r"\bSEXT48\b", "lbpk::sext48", out)
+    out = re.sub(r"\bCONCAT44\b", "lbpk::concat44", out)
     # Remove redundant trailing `return;` before closing brace of void functions
     out = re.sub(r"\n\s*return;\s*\n(\})", r"\n\1", out)
     if symbol_map:
