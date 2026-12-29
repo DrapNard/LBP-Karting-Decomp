@@ -1,20 +1,20 @@
 {
   "schema": "lbpk.cpp-scaffold-summary.v2",
-  "subfolder_count": 24,
-  "header_count": 539,
-  "source_count": 538,
+  "subfolder_count": 25,
+  "header_count": 541,
+  "source_count": 540,
   "total_classes_emitted": 481,
-  "total_function_stubs_emitted": 49693,
+  "total_function_stubs_emitted": 60959,
   "subfolders": [
     {
       "path": "crt",
       "classes": 0,
-      "functions": 3205
+      "functions": 5584
     },
     {
       "path": "game/ai",
       "classes": 0,
-      "functions": 1254
+      "functions": 2615
     },
     {
       "path": "game/animation",
@@ -29,17 +29,22 @@
     {
       "path": "game/core",
       "classes": 0,
-      "functions": 29158
+      "functions": 32126
+    },
+    {
+      "path": "game/generatedentry",
+      "classes": 0,
+      "functions": 2726
     },
     {
       "path": "game/kart",
       "classes": 0,
-      "functions": 69
+      "functions": 109
     },
     {
       "path": "game/lua",
       "classes": 0,
-      "functions": 1661
+      "functions": 1861
     },
     {
       "path": "game/net",
@@ -49,27 +54,27 @@
     {
       "path": "game/render",
       "classes": 0,
-      "functions": 670
+      "functions": 728
     },
     {
       "path": "game/track",
       "classes": 0,
-      "functions": 898
+      "functions": 1088
     },
     {
       "path": "game/ui",
       "classes": 0,
-      "functions": 2001
+      "functions": 2361
     },
     {
       "path": "middleware/bink",
       "classes": 0,
-      "functions": 108
+      "functions": 112
     },
     {
       "path": "middleware/havok",
       "classes": 0,
-      "functions": 342
+      "functions": 428
     },
     {
       "path": "middleware/havok/ai",
@@ -104,17 +109,17 @@
     {
       "path": "middleware/scaleform",
       "classes": 0,
-      "functions": 3369
+      "functions": 4093
     },
     {
       "path": "middleware/wwise",
       "classes": 0,
-      "functions": 1087
+      "functions": 1251
     },
     {
       "path": "sdk",
       "classes": 0,
-      "functions": 542
+      "functions": 548
     },
     {
       "path": "spu/elf_images",

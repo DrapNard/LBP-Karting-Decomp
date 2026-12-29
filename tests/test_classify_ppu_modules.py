@@ -110,6 +110,17 @@ class ClassifyPpuModulesTests(unittest.TestCase):
         self.assertEqual(fn["module"], "CRT.Stdlib")
         self.assertEqual(fn["confidence"], "compiler_helper")
 
+    def test_complete_fallback_reaches_zero_unknown(self) -> None:
+        ppu_funcs = [
+            {"address": "0x00010000", "range_bytes": 16, "ghidra_analyzed": True, "callees": [], "callers": []},
+            {"address": "0x00050000", "range_bytes": 0, "ghidra_analyzed": False, "callees": [], "callers": []},
+        ]
+        res = classify_functions(ppu_funcs, hle_imports={}, strings_by_addr={}, complete_fallback=True)
+        self.assertNotIn("unknown", res["summary"]["bucket_function_counts"])
+        by_addr = {f["address"]: f for f in res["functions"]}
+        self.assertEqual(by_addr["0x00010000"]["confidence"], "linker_icf_leaf")
+        self.assertEqual(by_addr["0x00050000"]["confidence"], "generated_only_unlinked")
+
 
 if __name__ == "__main__":
     unittest.main()

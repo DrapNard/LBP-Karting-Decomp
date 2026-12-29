@@ -343,6 +343,84 @@ def extract_elf_bl_edges(
     return dict(callees_by_addr)
 
 
+def extract_elf_opd_refs(
+    elf_bytes: bytes,
+    elf_info: dict[str, Any],
+    funcs_sorted: list[tuple[int, int, dict[str, Any]]],
+) -> dict[str, list[str]]:
+    """Extract indirect function/callback edges via .opd descriptors loaded in PPU code."""
+    va_to_off = elf_info["va_to_off"]
+    toc_base = elf_info["toc_base"]
+    max_off = len(elf_bytes)
+    known_vas = {va for va, _sz, _fn in funcs_sorted}
+    text_ranges = elf_info["text_ranges"]
+
+    def is_text_va(va: int) -> bool:
+        if va in known_vas:
+            return True
+        return any(v <= va < v + s for v, _o, s in text_ranges)
+
+    # Pre-index valid 32-bit OPD entries [fn_va, toc_va] in non-exec segments
+    opd_to_fn: dict[int, int] = {}
+    for seg_va, seg_off, seg_sz in elf_info["loads"]:
+        if (seg_va, seg_off, seg_sz) in text_ranges:
+            continue
+        chunk = elf_bytes[seg_off : seg_off + seg_sz]
+        for i in range(0, len(chunk) - 8, 4):
+            fn_va, toc_va = struct.unpack_from(">II", chunk, i)
+            if toc_va == toc_base and toc_base != 0 and fn_va in known_vas and is_text_va(fn_va):
+                opd_to_fn[seg_va + i] = fn_va
+
+    refs_by_addr: dict[str, list[str]] = defaultdict(list)
+    for idx, (va_start, _sz, fn) in enumerate(funcs_sorted):
+        if fn.get("range_bytes"):
+            scan_bytes = int(fn["range_bytes"])
+        elif idx + 1 < len(funcs_sorted):
+            scan_bytes = max(4, min(funcs_sorted[idx + 1][0] - va_start, 4096))
+        else:
+            scan_bytes = 64
+        scan_words = scan_bytes // 4
+        off = va_to_off(va_start)
+        if off is None or scan_words <= 0 or off + scan_words * 4 > max_off:
+            continue
+
+        words = struct.unpack_from(f">{scan_words}I", elf_bytes, off)
+        reg_hi: dict[int, int] = {}
+        seen: set[int] = set()
+
+        def record_ptr(ptr_va: int) -> None:
+            fn_va = opd_to_fn.get(ptr_va)
+            if fn_va is None and ptr_va in known_vas:
+                fn_va = ptr_va
+            if fn_va and fn_va != va_start and fn_va not in seen:
+                seen.add(fn_va)
+                refs_by_addr[fn["address"]].append(f"0x{fn_va:08x}")
+
+        for w in words:
+            op = (w >> 26) & 0x3F
+            rd = (w >> 21) & 0x1F
+            ra = (w >> 16) & 0x1F
+            imm = w & 0xFFFF
+            simm = imm - 0x10000 if (imm & 0x8000) else imm
+            if op == 15 and ra == 0:
+                reg_hi[rd] = (simm << 16) & 0xFFFFFFFF
+            elif op == 15 and ra == 2 and toc_base:
+                reg_hi[rd] = (toc_base + (simm << 16)) & 0xFFFFFFFF
+            elif op == 14 and ra in reg_hi:
+                target = (reg_hi[ra] + simm) & 0xFFFFFFFF
+                record_ptr(target)
+                reg_hi[rd] = target
+            elif op == 24 and rd in reg_hi:
+                target = (reg_hi[rd] | imm) & 0xFFFFFFFF
+                record_ptr(target)
+                reg_hi[ra] = target
+            elif op == 32 and ra == 2 and toc_base:
+                toc_off = va_to_off((toc_base + simm) & 0xFFFFFFFF)
+                if toc_off is not None and toc_off + 4 <= max_off:
+                    record_ptr(struct.unpack_from(">I", elf_bytes, toc_off)[0])
+    return dict(refs_by_addr)
+
+
 def classify_functions(
     ppu_functions: list[dict[str, Any]],
     hle_imports: dict[str, str],
@@ -352,6 +430,7 @@ def classify_functions(
     extra_bl_callees: dict[str, list[str]] | None = None,
     compiler_helpers: set[str] | None = None,
     locality_window_bytes: int = 16384,
+    complete_fallback: bool = True,
 ) -> dict[str, Any]:
     """Classify all PPU functions into provenance buckets and modules."""
     records: list[dict[str, Any]] = []
@@ -486,8 +565,8 @@ def classify_functions(
         if not changed:
             break
 
-    # Pass 3: Translation-unit (.text address locality) smoothing (two passes: 16KB then 32KB)
-    for window in (locality_window_bytes, locality_window_bytes * 2):
+    # Pass 3: Translation-unit (.text address locality) smoothing (16KB, 32KB, then unbounded homogeneous)
+    for window in (locality_window_bytes, locality_window_bytes * 2, None):
         classified_indices = [
             i for i, r in enumerate(records)
             if r["bucket"] != "unknown" and r["confidence"] != "inferred_locality"
@@ -502,7 +581,7 @@ def classify_functions(
             left = records[i_left]
             right = records[i_right]
             if left["bucket"] == right["bucket"] and left["module"] == right["module"]:
-                if right["va"] - left["va"] <= window:
+                if window is None or (right["va"] - left["va"] <= window):
                     for k in range(i_left + 1, i_right):
                         if records[k]["bucket"] == "unknown":
                             records[k]["bucket"] = left["bucket"]
@@ -528,6 +607,53 @@ def classify_functions(
             rec["bucket"] = owner["bucket"]
             rec["module"] = owner["module"]
             rec["evidence"] = [f"subblock of {owner['address']} ({owner['module']})"]
+
+    # Pass 5-7: Complete fallback to eliminate remaining unknowns with explicit confidence
+    if complete_fallback:
+        # Pass 5: Trivial micro-functions (<= 32 B) -> linker ICF / shared leaf helpers
+        for rec in records:
+            if rec["bucket"] == "unknown" and 0 < rec["range_bytes"] <= 32:
+                rec["bucket"] = "crt"
+                rec["module"] = "CRT.SharedLeaf"
+                rec["confidence"] = "linker_icf_leaf"
+                rec["evidence"] = [f"micro-function ({rec['range_bytes']} B) without direct edges"]
+
+        # Pass 6: Nearest classified neighbor in .text within 4 KB
+        classified_pos = [i for i, r in enumerate(records) if r["bucket"] != "unknown"]
+        if classified_pos:
+            import bisect
+            for i, rec in enumerate(records):
+                if rec["bucket"] != "unknown":
+                    continue
+                pos = bisect.bisect_left(classified_pos, i)
+                best_nb = None
+                best_dist = 4097
+                for cand_idx in (pos - 1, pos):
+                    if 0 <= cand_idx < len(classified_pos):
+                        nb = records[classified_pos[cand_idx]]
+                        dist = abs(rec["va"] - nb["va"])
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_nb = nb
+                if best_nb is not None:
+                    rec["bucket"] = best_nb["bucket"]
+                    rec["module"] = best_nb["module"]
+                    rec["confidence"] = "inferred_nearest_neighbor"
+                    rec["evidence"] = [f"nearest neighbor {best_nb['address']} (+-{best_dist} B) -> {best_nb['module']}"]
+
+        # Pass 7: Any remaining unlinked generated_only or isolated >32B islands
+        for rec in records:
+            if rec["bucket"] == "unknown":
+                if not rec["ghidra_analyzed"]:
+                    rec["bucket"] = "game"
+                    rec["module"] = "UFG.GeneratedEntry"
+                    rec["confidence"] = "generated_only_unlinked"
+                    rec["evidence"] = ["generated_only entry without Ghidra boundary or direct edges"]
+                else:
+                    rec["bucket"] = "game"
+                    rec["module"] = "UFG.Core"
+                    rec["confidence"] = "isolated_game_candidate"
+                    rec["evidence"] = [f"isolated Ghidra function ({rec['range_bytes']} B)"]
 
     # Build aggregate summary (public-safe: counts & bytes only, no addresses/strings)
     bucket_counts: Counter[str] = Counter()
@@ -621,6 +747,9 @@ def main() -> int:
     known_func_addrs = {int(fn["address"], 16) for fn in inv["ppu_functions"]}
     vtable_clusters = extract_non_rtti_vtable_clusters(elf_bytes, elf_info, known_func_addrs)
     extra_bl_callees = extract_elf_bl_edges(elf_bytes, elf_info, funcs_sorted)
+    opd_refs = extract_elf_opd_refs(elf_bytes, elf_info, funcs_sorted)
+    for k, v in opd_refs.items():
+        extra_bl_callees.setdefault(k, []).extend(v)
     compiler_helpers = extract_compiler_helpers(elf_bytes, elf_info, funcs_sorted)
 
     result = classify_functions(
