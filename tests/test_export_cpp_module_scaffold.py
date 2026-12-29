@@ -21,62 +21,52 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         self.assertEqual(havok_subsystem_for_class("hkaiNavMesh"), "ai")
         self.assertEqual(havok_subsystem_for_class("hkReferencedObject"), "core")
 
-    def test_build_class_split_scaffold_and_syntax_check(self) -> None:
+    def test_build_sharded_scaffold_nested_rtti_and_syntax_check(self) -> None:
         classification = {
             "functions": [
-                {
-                    "address": "0x00010000",
-                    "range_bytes": 32,
-                    "bucket": "game",
-                    "module": "UFG.Kart2",
-                    "confidence": "direct_string",
-                    "evidence": ["madscience\\kart2"],
-                },
-                {
-                    "address": "0x00020000",
-                    "range_bytes": 16,
-                    "bucket": "sdk",
-                    "module": "HLE.cellGcmSys",
-                    "confidence": "verified_hle",
-                    "evidence": ["ELF import stub"],
-                },
-                {
-                    "address": "0x00040000",
-                    "range_bytes": 48,
-                    "bucket": "middleware",
-                    "module": "Havok",
-                    "confidence": "rtti_vtable",
-                    "evidence": ["vtable_slot:hkpDerived"],
-                },
+                {"address": "0x00010000", "range_bytes": 32, "bucket": "game", "module": "UFG.Core", "confidence": "direct_string", "evidence": ["madscience"]},
+                {"address": "0x00010020", "range_bytes": 32, "bucket": "game", "module": "UFG.Core", "confidence": "direct_string", "evidence": ["madscience"]},
+                {"address": "0x00010040", "range_bytes": 32, "bucket": "game", "module": "UFG.Core", "confidence": "direct_string", "evidence": ["madscience"]},
+                {"address": "0x00020000", "range_bytes": 16, "bucket": "sdk", "module": "HLE.cellGcmSys", "confidence": "verified_hle", "evidence": ["ELF import stub"]},
+                {"address": "0x00030000", "range_bytes": 0, "bucket": "game", "module": "UFG.GeneratedEntry", "confidence": "generated_only_unlinked", "evidence": ["unlinked"]},
+                {"address": "0x00040000", "range_bytes": 48, "bucket": "middleware", "module": "Havok", "confidence": "rtti_vtable", "evidence": ["vtable_slot:hkpDerived"]},
             ]
         }
         rtti_data = {
             "classes": [
-                {"name": "hkpDerived", "base_name": "hkBase", "domain": "middleware:Havok", "fields": [{"offset": "0x10", "type": "f32", "size": 4}]},
+                {"name": "hkpDerived", "base_name": "hkBase", "domain": "middleware:Havok", "fields": [{"offset": "0x10", "type": "f32", "size": 4}], "constructors": ["0x00041000"]},
                 {"name": "hkBase", "base_name": None, "domain": "middleware:Havok"},
+                {"name": "Outer::Inner", "base_name": "hkBase", "domain": "middleware:Havok"},
             ],
             "vtables": [
-                {
-                    "offset_to_top": 0,
-                    "class_name": "hkpDerived",
-                    "slots": [{"slot_index": 0, "func_va": "0x00040000"}],
-                }
+                {"offset_to_top": 0, "class_name": "hkpDerived", "slots": [{"slot_index": 0, "func_va": "0x00040000"}]},
+                {"offset_to_top": 0, "class_name": "Outer::Inner", "slots": [{"slot_index": 0, "func_va": "0x00042000"}]},
             ],
         }
         res = build_scaffold(
             classification,
             rtti_data,
             inventory={"ppu_functions": [], "spu_programs": [{"kind": "raw_job", "label": "job_e", "fingerprint": "AABBCC", "size_bytes": 3472}]},
+            max_funcs_per_file=2,
         )
-        self.assertIn("include/game/kart2/UFG_Kart2.hpp", res["files"])
-        self.assertIn("src/game/kart2/UFG_Kart2.cpp", res["files"])
-        self.assertIn("include/sdk/HLE_Imports.hpp", res["files"])
+        # Sharding: 3 functions with max_funcs_per_file=2 -> _001 and _002
+        self.assertIn("src/game/core/UFG_Core_001.cpp", res["files"])
+        self.assertIn("src/game/core/UFG_Core_002.cpp", res["files"])
+        # Header-only hkBase (no slots/ctors -> no empty .cpp)
         self.assertIn("include/middleware/havok/core/hkBase.hpp", res["files"])
-        self.assertIn("include/middleware/havok/physics/hkpDerived.hpp", res["files"])
+        self.assertNotIn("src/middleware/havok/core/hkBase.cpp", res["files"])
+        # Nested RTTI class emitted
+        self.assertIn("include/middleware/havok/core/Outer_Inner.hpp", res["files"])
+        self.assertIn("src/middleware/havok/core/Outer_Inner.cpp", res["files"])
+        # Constructor + field emitted
+        self.assertIn("void ctor_00041000();", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
         self.assertIn("lbpk::f32 field_10{};", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
-        self.assertIn("src/middleware/havok/physics/hkpDerived.cpp", res["files"])
+        # Shared SPU header & fallback isolation
+        self.assertIn("include/spu/spu_task.hpp", res["files"])
         self.assertIn("src/spu/raw_jobs/job_e.cpp", res["files"])
-        self.assertEqual(res["summary"]["total_classes_emitted"], 2)
+        self.assertIn("src/fallback/generated_entries/UFG_GeneratedEntry.cpp", res["files"])
+        self.assertEqual(res["summary"]["total_classes_emitted"], 3)
+        self.assertEqual(res["summary"]["header_only_classes"], 1)
 
         gxx = shutil.which("g++")
         if gxx:

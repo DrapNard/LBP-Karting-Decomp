@@ -213,20 +213,88 @@ def extract_rtti_and_vtables(
     }
 
     # 5. Recover member fields (this + offset) from virtual methods of each class
-    func_ranges = {va: sz for va, sz in []}
     classes_list = [
         {k: v for k, v in ti.items() if k != "ti_va_int"}
         for ti in sorted(type_infos.values(), key=lambda x: x["ti_va_int"])
     ]
     recover_class_fields(elf_bytes, elf_info, classes_list, vtables)
+    # 6. Recover constructors/destructors referencing each class's primary vtable VA
+    recover_vtable_constructors(elf_bytes, elf_info, classes_list, vtables, known_func_addrs or set())
     total_fields = sum(len(c.get("fields", [])) for c in classes_list)
+    total_ctors = sum(len(c.get("constructors", [])) for c in classes_list)
     summary["total_recovered_fields"] = total_fields
+    summary["total_recovered_constructors"] = total_ctors
 
     return {
         "summary": summary,
         "classes": classes_list,
         "vtables": vtables,
     }
+
+
+def recover_vtable_constructors(
+    elf_bytes: bytes,
+    elf_info: dict[str, Any],
+    classes: list[dict[str, Any]],
+    vtables: list[dict[str, Any]],
+    known_func_addrs: set[int],
+) -> None:
+    """Find functions that reference a class's vtable VA (constructors/destructors)."""
+    if not known_func_addrs:
+        return
+    va_to_off = elf_info["va_to_off"]
+    toc_base = elf_info.get("toc_base", 0)
+    max_off = len(elf_bytes)
+
+    vt_va_to_class: dict[int, str] = {}
+    for vt in vtables:
+        if vt.get("offset_to_top") == 0:
+            vt_va_to_class[int(vt["vtable_va"], 16)] = vt["class_name"]
+    if not vt_va_to_class:
+        return
+
+    ctors_by_class: dict[str, list[str]] = {}
+    funcs_sorted = sorted(known_func_addrs)
+    for idx, va_start in enumerate(funcs_sorted):
+        gap = (funcs_sorted[idx + 1] - va_start) if idx + 1 < len(funcs_sorted) else 256
+        scan_bytes = max(4, min(gap, 1024))
+        off = va_to_off(va_start)
+        if off is None or off + scan_bytes > max_off:
+            continue
+        words = struct.unpack_from(f">{scan_bytes // 4}I", elf_bytes, off)
+        reg_hi: dict[int, int] = {}
+        matched_classes: set[str] = set()
+        for w in words:
+            op = (w >> 26) & 0x3F
+            rd = (w >> 21) & 0x1F
+            ra = (w >> 16) & 0x1F
+            imm = w & 0xFFFF
+            simm = imm - 0x10000 if (imm & 0x8000) else imm
+            if op == 15 and ra == 0:
+                reg_hi[rd] = (simm << 16) & 0xFFFFFFFF
+            elif op == 15 and ra == 2 and toc_base:
+                reg_hi[rd] = (toc_base + (simm << 16)) & 0xFFFFFFFF
+            elif op == 14 and ra in reg_hi:
+                target = (reg_hi[ra] + simm) & 0xFFFFFFFF
+                if target in vt_va_to_class:
+                    matched_classes.add(vt_va_to_class[target])
+                reg_hi[rd] = target
+            elif op == 24 and rd in reg_hi:
+                target = (reg_hi[rd] | imm) & 0xFFFFFFFF
+                if target in vt_va_to_class:
+                    matched_classes.add(vt_va_to_class[target])
+                reg_hi[ra] = target
+            elif op == 32 and ra == 2 and toc_base:
+                toc_off = va_to_off((toc_base + simm) & 0xFFFFFFFF)
+                if toc_off is not None and toc_off + 4 <= max_off:
+                    target = struct.unpack_from(">I", elf_bytes, toc_off)[0]
+                    if target in vt_va_to_class:
+                        matched_classes.add(vt_va_to_class[target])
+        for cname in matched_classes:
+            ctors_by_class.setdefault(cname, []).append(f"0x{va_start:08x}")
+
+    for cls in classes:
+        cls["constructors"] = ctors_by_class.get(cls["name"], [])
 
 
 PPC_MEM_OPS: dict[int, tuple[str, int]] = {

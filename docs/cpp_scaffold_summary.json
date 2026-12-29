@@ -1,15 +1,37 @@
 {
-  "schema": "lbpk.cpp-scaffold-summary.v2",
-  "subfolder_count": 25,
-  "header_count": 541,
-  "source_count": 540,
-  "total_classes_emitted": 481,
-  "total_function_stubs_emitted": 60959,
+  "schema": "lbpk.cpp-scaffold-summary.v3",
+  "subfolder_count": 26,
+  "header_count": 800,
+  "source_count": 727,
+  "header_only_classes": 71,
+  "cmake_targets": {
+    "lbpk_crt": 23,
+    "lbpk_fallback": 11,
+    "lbpk_game": 262,
+    "lbpk_middleware_bink": 1,
+    "lbpk_middleware_havok": 363,
+    "lbpk_middleware_scaleform": 17,
+    "lbpk_middleware_wwise": 6,
+    "lbpk_sdk": 4,
+    "lbpk_spu": 40
+  },
+  "total_classes_emitted": 525,
+  "total_function_stubs_emitted": 61247,
   "subfolders": [
     {
-      "path": "crt",
+      "path": "crt/sharedleaf",
       "classes": 0,
-      "functions": 5584
+      "functions": 1384
+    },
+    {
+      "path": "crt/stdlib",
+      "classes": 0,
+      "functions": 4200
+    },
+    {
+      "path": "fallback/generated_entries",
+      "classes": 0,
+      "functions": 2726
     },
     {
       "path": "game/ai",
@@ -23,18 +45,13 @@
     },
     {
       "path": "game/classes",
-      "classes": 76,
-      "functions": 989
+      "classes": 102,
+      "functions": 1166
     },
     {
       "path": "game/core",
       "classes": 0,
       "functions": 32126
-    },
-    {
-      "path": "game/generatedentry",
-      "classes": 0,
-      "functions": 2726
     },
     {
       "path": "game/kart",
@@ -88,13 +105,13 @@
     },
     {
       "path": "middleware/havok/core",
-      "classes": 91,
-      "functions": 778
+      "classes": 108,
+      "functions": 886
     },
     {
       "path": "middleware/havok/physics",
-      "classes": 256,
-      "functions": 3172
+      "classes": 257,
+      "functions": 3175
     },
     {
       "path": "middleware/havok/scene",

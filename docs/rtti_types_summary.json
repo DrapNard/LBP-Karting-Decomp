@@ -12,5 +12,6 @@
     "game:UFG.AI": 6,
     "game:UFG.Core": 2
   },
-  "total_recovered_fields": 683
+  "total_recovered_fields": 683,
+  "total_recovered_constructors": 0
 }

@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
-"""Export an organized, class-split, modular C++ project scaffold from PPU modules & RTTI.
+"""Export an organized, sharded, class-split C++ scaffold from PPU modules & RTTI.
 
-Reads:
-  - `build/private/ppu_module_classification.json`
-  - `build/private/rtti_vtables.json`
-  - `build/analysis/code_inventory.json` (optional, for callers/callees/names)
-
-Writes under `build/private/decompiled_scaffold/`:
-  - `include/lbpk/types.hpp`
-  - One `.hpp` + `.cpp` per RTTI class, organized into clean subfolders:
-      * `middleware/havok/{core,physics,animation,ai,scene,serialize}/<Class>.hpp|.cpp`
-      * `game/classes/<Class>.hpp|.cpp`
-  - Module-level files for non-vtable / classified functions:
-      * `game/gamelibs/UFG_Kart2.{hpp,cpp}`, `game/gamelibs/UFG_Netcode.{hpp,cpp}`
-      * `middleware/{bink,wwise,havok}/<Module>.{hpp,cpp}`
-      * `sdk/{HLE_Imports,RSX_Callback,Sony_CellSDK}.{hpp,cpp}`
-  - `CMakeLists.txt`
-
-And writes a public-safe aggregate summary to `docs/cpp_scaffold_summary.json`.
+Fixes monolithic files, empty .cpp stubs, skipped nested RTTI classes,
+duplicated SPU context structs, and monolithic CMake targets:
+  - Shards large non-vtable modules into <= 250 functions per .cpp/.hpp
+  - Emits header-only .hpp for classes without virtual slots or constructors
+  - Includes nested RTTI classes (e.g. Outer::Inner -> namespace Outer { struct Inner })
+  - Shares `include/spu/spu_task.hpp` across all 40 SPU tasks
+  - Isolates unconfirmed `generated_only` entries under `fallback/generated_entries/`
+  - Generates per-layer static libraries in `CMakeLists.txt`
 """
 from __future__ import annotations
 
@@ -42,7 +33,7 @@ def sanitize_ident(name: str, prefix: str = "fn_") -> str:
 
 
 def sanitize_module_filename(module: str) -> str:
-    """Convert a module label like 'UFG.Kart2' or 'HLE.cellGcmSys' to 'UFG_Kart2'."""
+    """Convert a module label like 'UFG.Kart' or 'HLE.cellGcmSys' to 'UFG_Kart'."""
     return sanitize_ident(module.replace(".", "_"), prefix="mod_")
 
 
@@ -62,10 +53,18 @@ def havok_subsystem_for_class(class_name: str) -> str:
     return "core"
 
 
-def class_subdir(bucket: str, mod_name: str, class_name: str) -> str:
+def split_nested_class_name(raw_name: str) -> tuple[list[str], str]:
+    """Split 'Outer::Inner' into (['Outer'], 'Inner'), or ([], 'Name')."""
+    parts = [sanitize_ident(p, "cls_") for p in raw_name.split("::") if p]
+    if not parts:
+        return [], "cls_unnamed"
+    return parts[:-1], parts[-1]
+
+
+def class_subdir(bucket: str, mod_name: str, leaf_name: str) -> str:
     """Return the relative subfolder under include/ and src/ for a given RTTI class."""
     if bucket == "middleware" and mod_name.lower() == "havok":
-        return f"middleware/havok/{havok_subsystem_for_class(class_name)}"
+        return f"middleware/havok/{havok_subsystem_for_class(leaf_name)}"
     if bucket == "middleware":
         return f"middleware/{mod_name.lower()}"
     if bucket == "game":
@@ -73,25 +72,50 @@ def class_subdir(bucket: str, mod_name: str, class_name: str) -> str:
     return f"{bucket}/classes"
 
 
-def module_subdir(bucket: str, mod_name: str) -> str:
-    """Return the relative subfolder under include/ and src/ for module-level functions."""
+def module_subdir_and_ns(bucket: str, mod_name: str) -> tuple[str, str]:
+    """Return (relative subfolder, clean C++ namespace) for module-level functions."""
+    if mod_name == "UFG_GeneratedEntry":
+        return "fallback/generated_entries", "lbpk::fallback::generated"
     if bucket == "middleware":
-        return f"middleware/{mod_name.lower()}"
+        low = mod_name.lower()
+        return f"middleware/{low}", f"lbpk::middleware::{low}"
     if bucket == "game":
-        if mod_name.startswith("UFG_"):
-            return f"game/{mod_name[4:].lower()}"
-        return "game/gamelibs"
-    return bucket
+        short = mod_name[4:].lower() if mod_name.startswith("UFG_") else mod_name.lower()
+        return f"game/{short}", f"lbpk::game::{short}"
+    if bucket == "crt":
+        short = mod_name[4:].lower() if mod_name.startswith("CRT_") else mod_name.lower()
+        return f"crt/{short}", f"lbpk::crt::{short}"
+    return bucket, f"lbpk::{sanitize_ident(bucket)}::{sanitize_ident(mod_name).lower()}"
+
+
+def cmake_target_for_src(src_rel: str) -> str:
+    """Map a source path to a modular CMake target name."""
+    if src_rel.startswith("src/crt/"):
+        return "lbpk_crt"
+    if src_rel.startswith("src/sdk/"):
+        return "lbpk_sdk"
+    if src_rel.startswith("src/spu/"):
+        return "lbpk_spu"
+    if src_rel.startswith("src/fallback/"):
+        return "lbpk_fallback"
+    if src_rel.startswith("src/middleware/havok"):
+        return "lbpk_middleware_havok"
+    if src_rel.startswith("src/middleware/scaleform"):
+        return "lbpk_middleware_scaleform"
+    if src_rel.startswith("src/middleware/wwise"):
+        return "lbpk_middleware_wwise"
+    if src_rel.startswith("src/middleware/bink"):
+        return "lbpk_middleware_bink"
+    return "lbpk_game"
 
 
 def topo_sort_classes(classes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Topologically sort RTTI classes so bases appear before derived classes."""
+    """Topologically sort RTTI classes (including nested) so bases precede derived."""
     by_name: dict[str, dict[str, Any]] = {}
     for cls in classes:
         name = cls["name"]
-        if "::" in name or name in by_name:
-            continue
-        by_name[name] = cls
+        if name not in by_name:
+            by_name[name] = cls
 
     ordered: list[dict[str, Any]] = []
     visited: set[str] = set()
@@ -121,8 +145,9 @@ def build_scaffold(
     rtti_data: dict[str, Any],
     inventory: dict[str, Any] | None = None,
     include_unknown: bool = False,
+    max_funcs_per_file: int = 250,
 ) -> dict[str, Any]:
-    """Build in-memory file contents for the class-split modular C++ scaffold."""
+    """Build in-memory file contents for the sharded, class-split modular C++ scaffold."""
     inv_by_addr: dict[str, dict[str, Any]] = {}
     if inventory:
         for fn in inventory.get("ppu_functions", []):
@@ -131,16 +156,20 @@ def build_scaffold(
     # Map RTTI classes & primary vtables (offset_to_top == 0)
     sorted_classes = topo_sort_classes(rtti_data.get("classes", []))
     vt_by_class: dict[str, dict[str, Any]] = {}
-    vslot_addrs: set[str] = set()
+    class_owned_addrs: set[str] = set()
     for vt in rtti_data.get("vtables", []):
         if vt.get("offset_to_top") == 0 and vt["class_name"] not in vt_by_class:
             vt_by_class[vt["class_name"]] = vt
             for slot in vt.get("slots", []):
                 if slot.get("func_va"):
-                    vslot_addrs.add(slot["func_va"])
+                    class_owned_addrs.add(slot["func_va"])
+    for cls in sorted_classes:
+        for ctor_va in cls.get("constructors", []):
+            class_owned_addrs.add(ctor_va)
 
-    # Determine header path for every known RTTI class
+    # Assign unique header/source paths for every RTTI class (top-level & nested)
     class_info: dict[str, dict[str, Any]] = {}
+    used_file_stems: set[str] = set()
     for cls in sorted_classes:
         dom = cls.get("domain", "unknown:unknown")
         bucket, mod = dom.split(":", 1) if ":" in dom else ("unknown", "unknown")
@@ -148,24 +177,33 @@ def build_scaffold(
             bucket, mod = "game", "Recovered_RTTI"
         else:
             mod = sanitize_module_filename(mod)
-        cname = sanitize_ident(cls["name"], "cls_")
-        sub = class_subdir(bucket, mod, cname)
+        ns_parts, leaf_name = split_nested_class_name(cls["name"])
+        sub = class_subdir(bucket, mod, leaf_name)
+        stem_base = "_".join([*ns_parts, leaf_name]) if ns_parts else leaf_name
+        stem = stem_base
+        if f"{sub}/{stem}".lower() in used_file_stems:
+            stem = f"{stem_base}_{cls.get('ti_va', 'x')[2:]}"
+        used_file_stems.add(f"{sub}/{stem}".lower())
+
+        qual_name = "::".join([*ns_parts, leaf_name]) if ns_parts else leaf_name
         class_info[cls["name"]] = {
             "cls": cls,
-            "cname": cname,
+            "ns_parts": ns_parts,
+            "leaf": leaf_name,
+            "qual_name": qual_name,
             "bucket": bucket,
             "mod": mod,
             "subdir": sub,
-            "hdr_rel": f"include/{sub}/{cname}.hpp",
-            "hdr_inc": f"{sub}/{cname}.hpp",
-            "src_rel": f"src/{sub}/{cname}.cpp",
+            "hdr_rel": f"include/{sub}/{stem}.hpp",
+            "hdr_inc": f"{sub}/{stem}.hpp",
+            "src_rel": f"src/{sub}/{stem}.cpp",
         }
 
-    # Group non-vslot, non-subblock module functions by (bucket, module_group)
+    # Group remaining non-vslot, non-ctor, non-subblock functions by (bucket, module_group)
     funcs_by_mod: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for fn in classification.get("functions", []):
-        if fn["address"] in vslot_addrs or fn.get("is_subblock"):
-            continue  # Virtual slots live in class .cpp; subblocks belong to enclosing Ghidra fn
+        if fn["address"] in class_owned_addrs or fn.get("is_subblock"):
+            continue
         bucket = fn["bucket"]
         module = fn["module"]
         if bucket == "unknown" and not include_unknown:
@@ -198,19 +236,36 @@ def build_scaffold(
         "",
     ])
 
-    cmake_sources: list[str] = []
-    subdir_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"classes": 0, "functions": 0})
+    files["include/spu/spu_task.hpp"] = "\n".join([
+        "// Shared SPU task context for ported SPU raw jobs and ELF images.",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "",
+        "namespace lbpk::spu {",
+        "struct SpuTaskContext {",
+        "    lbpk::u32 image_id;",
+        "    lbpk::u64 dma_ea;",
+        "    lbpk::u32 ls_size;",
+        "};",
+        "} // namespace lbpk::spu",
+        "",
+    ])
 
-    # 1. Emit one .hpp + .cpp per RTTI class
+    cmake_targets: dict[str, list[str]] = defaultdict(list)
+    subdir_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"classes": 0, "functions": 0})
+    header_only_classes = 0
+
+    # 1. Emit one .hpp per RTTI class, and .cpp only if the class has methods/constructors
     for raw_name, info in class_info.items():
         cls = info["cls"]
-        cname = info["cname"]
+        leaf = info["leaf"]
+        ns_parts = info["ns_parts"]
         sub = info["subdir"]
         base_raw = cls.get("base_name")
         base_info = class_info.get(base_raw) if base_raw else None
 
         hdr_lines = [
-            f"// RTTI Class: {cname} ({info['bucket']}/{info['mod']})",
+            f"// RTTI Class: {info['qual_name']} ({info['bucket']}/{info['mod']})",
             "#pragma once",
             '#include "lbpk/types.hpp"',
         ]
@@ -218,113 +273,149 @@ def build_scaffold(
             hdr_lines.append(f'#include "{base_info["hdr_inc"]}"')
         hdr_lines.append("")
 
-        if base_raw and not base_info and "::" not in base_raw:
-            bname = sanitize_ident(base_raw, "cls_")
-            hdr_lines.append(f"struct {bname} {{ virtual ~{bname}() = default; }};")
-            hdr_lines.append("")
+        if base_raw and not base_info:
+            b_ns, b_leaf = split_nested_class_name(base_raw)
+            if not b_ns:
+                hdr_lines.append(f"struct {b_leaf} {{ virtual ~{b_leaf}() = default; }};")
+                hdr_lines.append("")
+
+        for p in ns_parts:
+            hdr_lines.append(f"namespace {p} {{")
 
         inherit = ""
         if base_info:
-            inherit = f" : public {base_info['cname']}"
-        elif base_raw and "::" not in base_raw:
-            inherit = f" : public {sanitize_ident(base_raw, 'cls_')}"
+            inherit = f" : public {base_info['qual_name']}"
+        elif base_raw:
+            b_ns, b_leaf = split_nested_class_name(base_raw)
+            if not b_ns:
+                inherit = f" : public {b_leaf}"
 
         vt = vt_by_class.get(raw_name)
         slots = vt.get("slots", []) if vt else []
         fields = cls.get("fields", [])
-        hdr_lines.append(f"struct {cname}{inherit} {{")
-        if not base_info and not (base_raw and "::" not in base_raw):
-            hdr_lines.append(f"    virtual ~{cname}() = default;")
+        ctors = cls.get("constructors", [])
+
+        hdr_lines.append(f"struct {leaf}{inherit} {{")
+        if not inherit:
+            hdr_lines.append(f"    virtual ~{leaf}() = default;")
         for fld in fields:
             fname = f"field_{fld['offset'][2:]}"
             hdr_lines.append(f"    lbpk::{fld['type']} {fname}{{}}; // offset {fld['offset']} ({fld['size']} B)")
+        for c_va in ctors:
+            hdr_lines.append(f"    void ctor_{c_va[2:].lower()}(); // vtable init @ {c_va}")
         for slot in slots:
             fva = slot.get("func_va") or "pure_virtual"
             hdr_lines.append(f"    virtual void vslot_{slot['slot_index']}(); // {fva}")
         hdr_lines.append("};")
+
+        for p in reversed(ns_parts):
+            hdr_lines.append(f"}} // namespace {p}")
         hdr_lines.append("")
         files[info["hdr_rel"]] = "\n".join(hdr_lines)
+
+        subdir_counts[sub]["classes"] += 1
+        subdir_counts[sub]["functions"] += len(slots) + len(ctors)
+
+        if not slots and not ctors:
+            header_only_classes += 1
+            continue
 
         src_lines = [
             f'#include "{info["hdr_inc"]}"',
             "",
         ]
+        for p in ns_parts:
+            src_lines.append(f"namespace {p} {{")
+        for c_va in ctors:
+            src_lines.append(f"// constructor/vtable-init | guest_va: {c_va}")
+            src_lines.append(f"void {leaf}::ctor_{c_va[2:].lower()}() {{")
+            src_lines.append("    // TODO: decompile constructor")
+            src_lines.append("}")
+            src_lines.append("")
         for slot in slots:
             fva = slot.get("func_va")
             src_lines.append(f"// slot {slot['slot_index']} | guest_va: {fva or 'pure_virtual'}")
-            src_lines.append(f"void {cname}::vslot_{slot['slot_index']}() {{")
+            src_lines.append(f"void {leaf}::vslot_{slot['slot_index']}() {{")
             src_lines.append("    // TODO: decompile virtual method")
             src_lines.append("}")
             src_lines.append("")
+        for p in reversed(ns_parts):
+            src_lines.append(f"}} // namespace {p}")
         files[info["src_rel"]] = "\n".join(src_lines)
-        cmake_sources.append(info["src_rel"])
-        subdir_counts[sub]["classes"] += 1
-        subdir_counts[sub]["functions"] += len(slots)
+        cmake_targets[cmake_target_for_src(info["src_rel"])].append(info["src_rel"])
 
-    # 2. Emit module-level .hpp + .cpp for remaining functions
+    # 2. Emit sharded module .hpp + .cpp files (<= max_funcs_per_file per shard)
     for (bucket, mod_name), mod_funcs in sorted(funcs_by_mod.items()):
-        sub = module_subdir(bucket, mod_name)
-        ns_name = f"lbpk::{sanitize_ident(bucket)}::{sanitize_ident(mod_name).lower()}"
-        hdr_rel = f"include/{sub}/{mod_name}.hpp"
-        hdr_inc = f"{sub}/{mod_name}.hpp"
-        src_rel = f"src/{sub}/{mod_name}.cpp"
-
-        hdr_lines = [
-            f"// Module: {sub}/{mod_name} ({len(mod_funcs)} non-vtable functions)",
-            "#pragma once",
-            '#include "lbpk/types.hpp"',
-            "",
-            f"namespace {ns_name} {{",
+        sub, ns_name = module_subdir_and_ns(bucket, mod_name)
+        total = len(mod_funcs)
+        chunks = [
+            mod_funcs[i : i + max_funcs_per_file]
+            for i in range(0, total, max_funcs_per_file)
         ]
+        multi_shard = len(chunks) > 1
         seen_fn_names: set[str] = set()
-        fn_ident_map: dict[str, str] = {}
-        for fn in mod_funcs:
-            addr = fn["address"]
-            inv_entry = inv_by_addr.get(addr, {})
-            raw_name = inv_entry.get("name") or f"sub_{addr[2:]}"
-            if raw_name.startswith(".") or raw_name.startswith("FUN_") or raw_name.startswith("sub_"):
-                base_fn_name = f"fn_{addr[2:].lower()}"
-            else:
-                base_fn_name = sanitize_ident(raw_name, "fn_")
-            fn_name = base_fn_name
-            if fn_name in seen_fn_names:
-                fn_name = f"{base_fn_name}_{addr[2:].lower()}"
-            seen_fn_names.add(fn_name)
-            fn_ident_map[addr] = fn_name
-            hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
-        hdr_lines.append(f"}} // namespace {ns_name}")
-        hdr_lines.append("")
-        files[hdr_rel] = "\n".join(hdr_lines)
 
-        src_lines = [
-            f'#include "{hdr_inc}"',
-            "",
-            f"namespace {ns_name} {{",
-            "",
-        ]
-        for fn in mod_funcs:
-            addr = fn["address"]
-            fn_name = fn_ident_map[addr]
-            inv_entry = inv_by_addr.get(addr, {})
-            callers = inv_entry.get("callers") or []
-            callees = inv_entry.get("callees") or []
-            ev = "; ".join(fn.get("evidence") or [])
-            src_lines.append(f"// address: {addr} | size: {fn.get('range_bytes', 0)} B | confidence: {fn.get('confidence')}")
-            if ev:
-                src_lines.append(f"// evidence: {ev}")
-            if callers or callees:
-                src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
-            src_lines.append(f"void {fn_name}() {{")
-            src_lines.append("    // TODO: decompile function body")
-            src_lines.append("}")
+        for shard_idx, chunk in enumerate(chunks, start=1):
+            file_stem = f"{mod_name}_{shard_idx:03d}" if multi_shard else mod_name
+            hdr_rel = f"include/{sub}/{file_stem}.hpp"
+            hdr_inc = f"{sub}/{file_stem}.hpp"
+            src_rel = f"src/{sub}/{file_stem}.cpp"
+
+            hdr_lines = [
+                f"// Module: {sub}/{file_stem} ({len(chunk)} functions)",
+                "#pragma once",
+                '#include "lbpk/types.hpp"',
+                "",
+                f"namespace {ns_name} {{",
+            ]
+            fn_ident_map: dict[str, str] = {}
+            for fn in chunk:
+                addr = fn["address"]
+                inv_entry = inv_by_addr.get(addr, {})
+                raw_name = inv_entry.get("name") or f"sub_{addr[2:]}"
+                if raw_name.startswith(".") or raw_name.startswith("FUN_") or raw_name.startswith("sub_"):
+                    base_fn_name = f"fn_{addr[2:].lower()}"
+                else:
+                    base_fn_name = sanitize_ident(raw_name, "fn_")
+                fn_name = base_fn_name
+                if fn_name in seen_fn_names:
+                    fn_name = f"{base_fn_name}_{addr[2:].lower()}"
+                seen_fn_names.add(fn_name)
+                fn_ident_map[addr] = fn_name
+                hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
+            hdr_lines.append(f"}} // namespace {ns_name}")
+            hdr_lines.append("")
+            files[hdr_rel] = "\n".join(hdr_lines)
+
+            src_lines = [
+                f'#include "{hdr_inc}"',
+                "",
+                f"namespace {ns_name} {{",
+                "",
+            ]
+            for fn in chunk:
+                addr = fn["address"]
+                fn_name = fn_ident_map[addr]
+                inv_entry = inv_by_addr.get(addr, {})
+                callers = inv_entry.get("callers") or []
+                callees = inv_entry.get("callees") or []
+                ev = "; ".join(fn.get("evidence") or [])
+                src_lines.append(f"// address: {addr} | size: {fn.get('range_bytes', 0)} B | confidence: {fn.get('confidence')}")
+                if ev:
+                    src_lines.append(f"// evidence: {ev}")
+                if callers or callees:
+                    src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
+                src_lines.append(f"void {fn_name}() {{")
+                src_lines.append("    // TODO: decompile function body")
+                src_lines.append("}")
+                src_lines.append("")
+            src_lines.append(f"}} // namespace {ns_name}")
             src_lines.append("")
-        src_lines.append(f"}} // namespace {ns_name}")
-        src_lines.append("")
-        files[src_rel] = "\n".join(src_lines)
-        cmake_sources.append(src_rel)
-        subdir_counts[sub]["functions"] += len(mod_funcs)
+            files[src_rel] = "\n".join(src_lines)
+            cmake_targets[cmake_target_for_src(src_rel)].append(src_rel)
+            subdir_counts[sub]["functions"] += len(chunk)
 
-    # 3. Emit SPU task stubs (raw_jobs + elf_images) from code_inventory['spu_programs']
+    # 3. Emit SPU task stubs sharing include/spu/spu_task.hpp
     spu_programs = (inventory or {}).get("spu_programs", [])
     for idx_spu, spu in enumerate(spu_programs):
         kind = spu.get("kind", "raw_job")
@@ -338,11 +429,10 @@ def build_scaffold(
         files[hdr_rel] = "\n".join([
             f"// SPU {kind}: {label} (fingerprint: {fp}, size: {spu.get('size_bytes', 0)} B)",
             "#pragma once",
-            '#include "lbpk/types.hpp"',
+            '#include "spu/spu_task.hpp"',
             "",
             f"namespace {ns_spu} {{",
-            "struct SpuTaskContext { lbpk::u32 image_id; lbpk::u64 dma_ea; lbpk::u32 ls_size; };",
-            "void run_task(SpuTaskContext& ctx);",
+            "void run_task(lbpk::spu::SpuTaskContext& ctx);",
             f"}} // namespace {ns_spu}",
             "",
         ])
@@ -351,38 +441,52 @@ def build_scaffold(
             "",
             f"namespace {ns_spu} {{",
             f"// fingerprint: {fp} | image_id: {spu.get('image_id')} | status: {spu.get('lift_status')}",
-            "void run_task(SpuTaskContext& ctx) {",
+            "void run_task(lbpk::spu::SpuTaskContext& ctx) {",
             "    (void)ctx;",
             "    // TODO: port SPU workload to native C++ task",
             "}",
             f"}} // namespace {ns_spu}",
             "",
         ])
-        cmake_sources.append(src_rel)
+        cmake_targets[cmake_target_for_src(src_rel)].append(src_rel)
         subdir_counts[sub]["functions"] += 1
 
+    # 4. Modular per-layer CMakeLists.txt
     cmake_lines = [
         "cmake_minimum_required(VERSION 3.16)",
         "project(LBPKDecompiledScaffold LANGUAGES CXX)",
         "set(CMAKE_CXX_STANDARD 17)",
         "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
         "",
-        "add_library(lbpk_decompiled_scaffold STATIC",
     ]
-    for s in sorted(cmake_sources):
-        cmake_lines.append(f"    {s}")
+    target_names = sorted(cmake_targets)
+    for tgt in target_names:
+        cmake_lines.append(f"add_library({tgt} STATIC")
+        for s in sorted(cmake_targets[tgt]):
+            cmake_lines.append(f"    {s}")
+        cmake_lines.extend([
+            ")",
+            f"target_include_directories({tgt} PUBLIC ${{CMAKE_CURRENT_SOURCE_DIR}}/include)",
+            "",
+        ])
     cmake_lines.extend([
-        ")",
-        "target_include_directories(lbpk_decompiled_scaffold PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)",
-        "",
+        "add_library(lbpk_decompiled_scaffold INTERFACE)",
+        "target_link_libraries(lbpk_decompiled_scaffold INTERFACE",
     ])
+    for tgt in target_names:
+        cmake_lines.append(f"    {tgt}")
+    cmake_lines.append(")")
+    cmake_lines.append("")
     files["CMakeLists.txt"] = "\n".join(cmake_lines)
 
+    total_sources = sum(len(v) for v in cmake_targets.values())
     summary = {
-        "schema": "lbpk.cpp-scaffold-summary.v2",
+        "schema": "lbpk.cpp-scaffold-summary.v3",
         "subfolder_count": len(subdir_counts),
         "header_count": sum(1 for k in files if k.endswith(".hpp")),
-        "source_count": len(cmake_sources),
+        "source_count": total_sources,
+        "header_only_classes": header_only_classes,
+        "cmake_targets": {k: len(v) for k, v in sorted(cmake_targets.items())},
         "total_classes_emitted": len(class_info),
         "total_function_stubs_emitted": sum(v["functions"] for v in subdir_counts.values()),
         "subfolders": [
@@ -396,9 +500,10 @@ def build_scaffold(
         "",
         f"- Subfolders: **{summary['subfolder_count']}**",
         f"- Headers (`.hpp`): **{summary['header_count']}**",
-        f"- Sources (`.cpp`): **{summary['source_count']}**",
-        f"- RTTI Classes: **{summary['total_classes_emitted']}**",
+        f"- Sources (`.cpp`): **{summary['source_count']}** (sharded at max {max_funcs_per_file} functions/file)",
+        f"- RTTI Classes: **{summary['total_classes_emitted']}** ({header_only_classes} header-only)",
         f"- Function / Method Stubs: **{summary['total_function_stubs_emitted']}**",
+        f"- CMake Targets: **{len(target_names)}** (`{', '.join(target_names)}`)",
         "",
         "## Subfolders",
         "",
@@ -428,6 +533,7 @@ def main() -> int:
     parser.add_argument("--inventory", type=Path, default=root / "build/analysis/code_inventory.json")
     parser.add_argument("--out-dir", type=Path, default=root / "build/private/decompiled_scaffold")
     parser.add_argument("--summary-out", type=Path, default=root / "docs/cpp_scaffold_summary.json")
+    parser.add_argument("--max-funcs-per-file", type=int, default=250)
     parser.add_argument("--include-unknown", action="store_true")
     args = parser.parse_args()
 
@@ -435,7 +541,13 @@ def main() -> int:
     rtti_data = json.loads(args.rtti.read_text(encoding="utf-8"))
     inventory = json.loads(args.inventory.read_text(encoding="utf-8")) if args.inventory.is_file() else None
 
-    result = build_scaffold(classification, rtti_data, inventory, include_unknown=args.include_unknown)
+    result = build_scaffold(
+        classification,
+        rtti_data,
+        inventory,
+        include_unknown=args.include_unknown,
+        max_funcs_per_file=args.max_funcs_per_file,
+    )
 
     for rel_path, content in result["files"].items():
         dest = args.out_dir / rel_path
