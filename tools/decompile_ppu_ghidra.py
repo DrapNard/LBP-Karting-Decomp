@@ -33,10 +33,14 @@ GHIDRA_TYPE_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
 
 
 def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = None) -> str:
-    """Normalize Ghidra C primitive types and replace FUN_xxxxxxxx with known names."""
+    """Normalize Ghidra C output toward modern C++20 types and nullptr."""
     out = c_code
     for pat, repl in GHIDRA_TYPE_REPLACEMENTS:
         out = pat.sub(repl, out)
+    # Replace C-style null pointer casts like (int *)0x0 or (void *)0x0 with nullptr
+    out = re.sub(r"\([A-Za-z_][A-Za-z0-9_:<>\s]*\*\)\s*0x0\b", "nullptr", out)
+    # Remove redundant trailing `return;` before closing brace of void functions
+    out = re.sub(r"\n\s*return;\s*\n(\})", r"\n\1", out)
     if symbol_map:
         def repl_fun(m: re.Match[str]) -> str:
             addr = f"0x{m.group(1).lower()}"

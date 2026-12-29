@@ -5,13 +5,13 @@
   "source_count": 727,
   "header_only_classes": 71,
   "cmake_targets": {
-    "lbpk_crt": 23,
+    "lbpk_crt": 24,
     "lbpk_fallback": 11,
-    "lbpk_game": 262,
+    "lbpk_game": 201,
     "lbpk_middleware_bink": 1,
-    "lbpk_middleware_havok": 363,
+    "lbpk_middleware_havok": 424,
     "lbpk_middleware_scaleform": 17,
-    "lbpk_middleware_wwise": 6,
+    "lbpk_middleware_wwise": 5,
     "lbpk_sdk": 4,
     "lbpk_spu": 40
   },
@@ -26,7 +26,7 @@
     {
       "path": "crt/stdlib",
       "classes": 0,
-      "functions": 4200
+      "functions": 4279
     },
     {
       "path": "fallback/generated_entries",
@@ -45,13 +45,13 @@
     },
     {
       "path": "game/classes",
-      "classes": 102,
-      "functions": 1166
+      "classes": 37,
+      "functions": 788
     },
     {
       "path": "game/core",
       "classes": 0,
-      "functions": 32126
+      "functions": 32119
     },
     {
       "path": "game/kart",
@@ -61,7 +61,7 @@
     {
       "path": "game/lua",
       "classes": 0,
-      "functions": 1861
+      "functions": 1086
     },
     {
       "path": "game/net",
@@ -91,12 +91,12 @@
     {
       "path": "middleware/havok",
       "classes": 0,
-      "functions": 428
+      "functions": 1232
     },
     {
       "path": "middleware/havok/ai",
-      "classes": 1,
-      "functions": 20
+      "classes": 52,
+      "functions": 338
     },
     {
       "path": "middleware/havok/animation",
@@ -105,8 +105,8 @@
     },
     {
       "path": "middleware/havok/core",
-      "classes": 108,
-      "functions": 886
+      "classes": 122,
+      "functions": 946
     },
     {
       "path": "middleware/havok/physics",
@@ -131,7 +131,7 @@
     {
       "path": "middleware/wwise",
       "classes": 0,
-      "functions": 1251
+      "functions": 1150
     },
     {
       "path": "sdk",

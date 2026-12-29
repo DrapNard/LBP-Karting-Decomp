@@ -25,7 +25,7 @@ from typing import Any
 
 # Ordered from most specific middleware/SDK to general game/CRT buckets.
 STRING_CLASS_RULES: list[tuple[str, str, re.Pattern[str]]] = [
-    ("middleware", "Havok", re.compile(r"(?:\bHavok\b|\bhk[A-Z][A-Za-z0-9_]*|\bhk[pvaxm][A-Z][A-Za-z0-9_]*|/HavokNav)", 0)),
+    ("middleware", "Havok", re.compile(r"(?:\bHavok\b|\bhk[A-Z][A-Za-z0-9_]*|\bhk(?:ai|[pvaxm])[A-Z][A-Za-z0-9_]*|/HavokNav)", 0)),
     ("middleware", "Scaleform", re.compile(r"(?:\bScaleform\b|\bGFx[A-Za-z0-9_]*|\bGMemoryHeap|\bGFile\b|\b_level0\b|\bonSockXML\b|\bonMouseMove\b|\bonEnterFrame\b|\bASSetPropFlags\b|\b__proto__\b)", 0)),
     ("middleware", "Wwise", re.compile(r"(?:\bAK::|\bWwise\b|\bAk[A-Z][A-Za-z0-9_]*|N2AK\d+|AKPK|BKHD)", 0)),
     ("middleware", "Bink", re.compile(r"(?:\bBink[ _A-Z][A-Za-z0-9_]*|RAD Game Tools)", 0)),

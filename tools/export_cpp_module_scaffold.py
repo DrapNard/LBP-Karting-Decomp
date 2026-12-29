@@ -216,9 +216,13 @@ def build_scaffold(
 
     files: dict[str, str] = {}
     files["include/lbpk/types.hpp"] = "\n".join([
-        "// Common primitive types for the modular LBPK C++ decompilation scaffold.",
+        "// Common C++20 primitive types and concepts for the modular LBPK codebase.",
         "#pragma once",
+        "#include <concepts>",
+        "#include <cstddef>",
         "#include <cstdint>",
+        "#include <span>",
+        "#include <type_traits>",
         "",
         "namespace lbpk {",
         "using u8 = std::uint8_t;",
@@ -231,21 +235,36 @@ def build_scaffold(
         "using s64 = std::int64_t;",
         "using f32 = float;",
         "using f64 = double;",
+        "using byte = std::byte;",
         "using GuestAddr = std::uint32_t;",
+        "using ByteSpan = std::span<std::byte>;",
+        "using ConstByteSpan = std::span<const std::byte>;",
+        "",
+        "template <typename T>",
+        "concept GuestPod = std::is_trivially_copyable_v<T>;",
+        "",
+        "[[nodiscard]] constexpr u32 align_up(u32 value, u32 alignment) noexcept {",
+        "    return (value + alignment - 1U) & ~(alignment - 1U);",
+        "}",
         "} // namespace lbpk",
         "",
     ])
 
     files["include/spu/spu_task.hpp"] = "\n".join([
-        "// Shared SPU task context for ported SPU raw jobs and ELF images.",
+        "// Shared C++20 SPU task context for ported SPU raw jobs and ELF images.",
         "#pragma once",
         '#include "lbpk/types.hpp"',
         "",
         "namespace lbpk::spu {",
         "struct SpuTaskContext {",
-        "    lbpk::u32 image_id;",
-        "    lbpk::u64 dma_ea;",
-        "    lbpk::u32 ls_size;",
+        "    lbpk::u32 image_id{0};",
+        "    lbpk::u64 dma_ea{0};",
+        "    lbpk::u32 ls_size{0};",
+        "    lbpk::ByteSpan local_store{};",
+        "",
+        "    [[nodiscard]] constexpr bool is_valid() const noexcept {",
+        "        return image_id != 0U && ls_size > 0U;",
+        "    }",
         "};",
         "} // namespace lbpk::spu",
         "",
@@ -294,6 +313,17 @@ def build_scaffold(
         slots = vt.get("slots", []) if vt else []
         fields = cls.get("fields", [])
         ctors = cls.get("constructors", [])
+        # Walk full ancestor chain to find maximum inherited virtual slot count
+        base_slot_count = 0
+        walk = base_raw
+        seen_bases: set[str] = set()
+        while walk and walk not in seen_bases:
+            seen_bases.add(walk)
+            anc_vt = vt_by_class.get(walk)
+            if anc_vt:
+                base_slot_count = max(base_slot_count, len(anc_vt.get("slots", [])))
+            anc_info = class_info.get(walk)
+            walk = anc_info["cls"].get("base_name") if anc_info else None
 
         hdr_lines.append(f"struct {leaf}{inherit} {{")
         if not inherit:
@@ -305,7 +335,11 @@ def build_scaffold(
             hdr_lines.append(f"    void ctor_{c_va[2:].lower()}(); // vtable init @ {c_va}")
         for slot in slots:
             fva = slot.get("func_va") or "pure_virtual"
-            hdr_lines.append(f"    virtual void vslot_{slot['slot_index']}(); // {fva}")
+            idx_s = slot["slot_index"]
+            if inherit and idx_s < base_slot_count:
+                hdr_lines.append(f"    void vslot_{idx_s}() override; // {fva}")
+            else:
+                hdr_lines.append(f"    virtual void vslot_{idx_s}(); // {fva}")
         hdr_lines.append("};")
 
         for p in reversed(ns_parts):
@@ -373,7 +407,7 @@ def build_scaffold(
                 addr = fn["address"]
                 inv_entry = inv_by_addr.get(addr, {})
                 raw_name = inv_entry.get("name") or f"sub_{addr[2:]}"
-                if raw_name.startswith(".") or raw_name.startswith("FUN_") or raw_name.startswith("sub_"):
+                if raw_name.startswith((".", "FUN_", "sub_", "func_")):
                     base_fn_name = f"fn_{addr[2:].lower()}"
                 else:
                     base_fn_name = sanitize_ident(raw_name, "fn_")
@@ -432,7 +466,7 @@ def build_scaffold(
             '#include "spu/spu_task.hpp"',
             "",
             f"namespace {ns_spu} {{",
-            "void run_task(lbpk::spu::SpuTaskContext& ctx);",
+            "void run_task([[maybe_unused]] lbpk::spu::SpuTaskContext& ctx);",
             f"}} // namespace {ns_spu}",
             "",
         ])
@@ -441,8 +475,7 @@ def build_scaffold(
             "",
             f"namespace {ns_spu} {{",
             f"// fingerprint: {fp} | image_id: {spu.get('image_id')} | status: {spu.get('lift_status')}",
-            "void run_task(lbpk::spu::SpuTaskContext& ctx) {",
-            "    (void)ctx;",
+            "void run_task([[maybe_unused]] lbpk::spu::SpuTaskContext& ctx) {",
             "    // TODO: port SPU workload to native C++ task",
             "}",
             f"}} // namespace {ns_spu}",
@@ -451,12 +484,13 @@ def build_scaffold(
         cmake_targets[cmake_target_for_src(src_rel)].append(src_rel)
         subdir_counts[sub]["functions"] += 1
 
-    # 4. Modular per-layer CMakeLists.txt
+    # 4. Modular per-layer C++20 CMakeLists.txt
     cmake_lines = [
-        "cmake_minimum_required(VERSION 3.16)",
+        "cmake_minimum_required(VERSION 3.20)",
         "project(LBPKDecompiledScaffold LANGUAGES CXX)",
-        "set(CMAKE_CXX_STANDARD 17)",
+        "set(CMAKE_CXX_STANDARD 20)",
         "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
+        "set(CMAKE_CXX_EXTENSIONS OFF)",
         "",
     ]
     target_names = sorted(cmake_targets)
@@ -466,6 +500,7 @@ def build_scaffold(
             cmake_lines.append(f"    {s}")
         cmake_lines.extend([
             ")",
+            f"target_compile_features({tgt} PUBLIC cxx_std_20)",
             f"target_include_directories({tgt} PUBLIC ${{CMAKE_CURRENT_SOURCE_DIR}}/include)",
             "",
         ])

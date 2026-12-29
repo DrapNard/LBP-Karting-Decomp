@@ -78,7 +78,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
                     p.write_text(content, encoding="utf-8")
                 cpps = [str(root / rel) for rel in res["files"] if rel.endswith(".cpp")]
                 subprocess.run(
-                    [gxx, "-std=c++17", "-fsyntax-only", f"-I{root / 'include'}", *cpps],
+                    [gxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wsuggest-override", "-fsyntax-only", f"-I{root / 'include'}", *cpps],
                     check=True,
                 )
 

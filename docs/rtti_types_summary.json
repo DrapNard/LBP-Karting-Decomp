@@ -7,10 +7,9 @@
   "total_vtable_slots": 5881,
   "unique_virtual_functions": 2438,
   "domain_counts": {
-    "middleware:Havok": 423,
-    "unknown:unknown": 94,
-    "game:UFG.AI": 6,
-    "game:UFG.Core": 2
+    "middleware:Havok": 488,
+    "unknown:unknown": 32,
+    "game:UFG.AI": 5
   },
   "total_recovered_fields": 683,
   "total_recovered_constructors": 0
