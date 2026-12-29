@@ -1,0 +1,16 @@
+{
+  "schema": "lbpk.recovered-symbols-summary.v1",
+  "total_functions": 58872,
+  "named_functions": 4324,
+  "functions_with_source_unit": 341,
+  "unique_source_units": 49,
+  "kind_counts": {
+    "unnamed": 54548,
+    "string_ident": 3476,
+    "hle_nid": 393,
+    "string_assert": 236,
+    "unit_locality": 97,
+    "hle_wrapper": 86,
+    "semantic_registry": 36
+  }
+}

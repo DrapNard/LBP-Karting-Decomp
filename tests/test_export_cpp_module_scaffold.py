@@ -47,6 +47,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
             classification,
             rtti_data,
             inventory={"ppu_functions": [], "spu_programs": [{"kind": "raw_job", "label": "job_e", "fingerprint": "AABBCC", "size_bytes": 3472}]},
+            recovered_symbols={"0x00020000": {"address": "0x00020000", "name": "cellGcmSetFlip", "source_unit": "RenderQueuePlat"}},
             max_funcs_per_file=2,
         )
         # Sharding: 3 functions with max_funcs_per_file=2 -> _001 and _002
@@ -61,6 +62,10 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         # Constructor + field emitted
         self.assertIn("void ctor_00041000();", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
         self.assertIn("lbpk::f32 field_10{};", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
+        # Natural source_unit split & recovered symbol name + SYMBOLS_INDEX.md
+        self.assertIn("src/sdk/RenderQueuePlat.cpp", res["files"])
+        self.assertIn("void cellGcmSetFlip();", res["files"]["include/sdk/RenderQueuePlat.hpp"])
+        self.assertIn("cellGcmSetFlip", res["files"]["SYMBOLS_INDEX.md"])
         # Shared SPU header & fallback isolation
         self.assertIn("include/spu/spu_task.hpp", res["files"])
         self.assertIn("src/spu/raw_jobs/job_e.cpp", res["files"])

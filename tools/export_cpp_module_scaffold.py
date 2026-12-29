@@ -145,6 +145,7 @@ def build_scaffold(
     rtti_data: dict[str, Any],
     inventory: dict[str, Any] | None = None,
     decompiled_by_addr: dict[str, dict[str, Any]] | None = None,
+    recovered_symbols: dict[str, dict[str, Any]] | None = None,
     include_unknown: bool = False,
     max_funcs_per_file: int = 250,
 ) -> dict[str, Any]:
@@ -200,8 +201,8 @@ def build_scaffold(
             "src_rel": f"src/{sub}/{stem}.cpp",
         }
 
-    # Group remaining non-vslot, non-ctor, non-subblock functions by (bucket, module_group)
-    funcs_by_mod: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    # Group remaining non-vslot, non-ctor, non-subblock functions by (bucket, module_group, source_unit)
+    funcs_by_mod: dict[tuple[str, str, str | None], list[dict[str, Any]]] = defaultdict(list)
     for fn in classification.get("functions", []):
         if fn["address"] in class_owned_addrs or fn.get("is_subblock"):
             continue
@@ -213,7 +214,11 @@ def build_scaffold(
             module_group = "HLE_Imports"
         else:
             module_group = sanitize_module_filename(module)
-        funcs_by_mod[(bucket, module_group)].append(fn)
+        sym_rec = (recovered_symbols or {}).get(fn["address"], {})
+        unit = sym_rec.get("source_unit")
+        if unit:
+            unit = sanitize_ident(unit, "unit_")
+        funcs_by_mod[(bucket, module_group, unit)].append(fn)
 
     files: dict[str, str] = {}
     files["include/lbpk/types.hpp"] = "\n".join([
@@ -379,19 +384,28 @@ def build_scaffold(
         files[info["src_rel"]] = "\n".join(src_lines)
         cmake_targets[cmake_target_for_src(info["src_rel"])].append(info["src_rel"])
 
-    # 2. Emit sharded module .hpp + .cpp files (<= max_funcs_per_file per shard)
-    for (bucket, mod_name), mod_funcs in sorted(funcs_by_mod.items()):
+    # 2. Emit naturally-split & sharded module .hpp + .cpp files
+    symbol_index_rows: list[tuple[str, str, str, str]] = []  # (addr, sym_name, module, src_rel)
+    used_mod_stems: set[str] = set()
+    seen_fn_names_by_ns: dict[str, set[str]] = defaultdict(set)
+
+    for (bucket, mod_name, unit_name), mod_funcs in sorted(funcs_by_mod.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or "")):
         sub, ns_name = module_subdir_and_ns(bucket, mod_name)
+        base_stem = unit_name if unit_name else mod_name
+        if f"{sub}/{base_stem}".lower() in used_mod_stems:
+            base_stem = f"{mod_name}_{base_stem}"
+        used_mod_stems.add(f"{sub}/{base_stem}".lower())
+
         total = len(mod_funcs)
         chunks = [
             mod_funcs[i : i + max_funcs_per_file]
             for i in range(0, total, max_funcs_per_file)
         ]
         multi_shard = len(chunks) > 1
-        seen_fn_names: set[str] = set()
+        seen_fn_names = seen_fn_names_by_ns[ns_name]
 
         for shard_idx, chunk in enumerate(chunks, start=1):
-            file_stem = f"{mod_name}_{shard_idx:03d}" if multi_shard else mod_name
+            file_stem = f"{base_stem}_{shard_idx:03d}" if multi_shard else base_stem
             hdr_rel = f"include/{sub}/{file_stem}.hpp"
             hdr_inc = f"{sub}/{file_stem}.hpp"
             src_rel = f"src/{sub}/{file_stem}.cpp"
@@ -407,7 +421,8 @@ def build_scaffold(
             for fn in chunk:
                 addr = fn["address"]
                 inv_entry = inv_by_addr.get(addr, {})
-                raw_name = inv_entry.get("name") or f"sub_{addr[2:]}"
+                sym_rec = (recovered_symbols or {}).get(addr, {})
+                raw_name = sym_rec.get("name") or inv_entry.get("name") or f"sub_{addr[2:]}"
                 if raw_name.startswith((".", "FUN_", "sub_", "func_")):
                     base_fn_name = f"fn_{addr[2:].lower()}"
                 else:
@@ -417,6 +432,8 @@ def build_scaffold(
                     fn_name = f"{base_fn_name}_{addr[2:].lower()}"
                 seen_fn_names.add(fn_name)
                 fn_ident_map[addr] = fn_name
+                if sym_rec.get("name"):
+                    symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
                 hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
             hdr_lines.append(f"}} // namespace {ns_name}")
             hdr_lines.append("")
@@ -582,6 +599,19 @@ def build_scaffold(
         "",
     ])
 
+    idx_lines = [
+        "# Recovered Symbol Index",
+        "",
+        f"Total named non-vtable symbols indexed: **{len(symbol_index_rows)}**",
+        "",
+        "| Address | Symbol | Module | Source File |",
+        "|---|---|---|---|",
+    ]
+    for addr, sname, mod, srel in sorted(symbol_index_rows):
+        idx_lines.append(f"| `{addr}` | `{sname}` | `{mod}` | `{srel}` |")
+    idx_lines.append("")
+    files["SYMBOLS_INDEX.md"] = "\n".join(idx_lines)
+
     return {"summary": summary, "files": files}
 
 
@@ -592,6 +622,7 @@ def main() -> int:
     parser.add_argument("--rtti", type=Path, default=root / "build/private/rtti_vtables.json")
     parser.add_argument("--inventory", type=Path, default=root / "build/analysis/code_inventory.json")
     parser.add_argument("--decompiled-dir", type=Path, default=root / "build/private/decompiled_ghidra")
+    parser.add_argument("--symbols", type=Path, default=root / "build/private/recovered_symbols.json")
     parser.add_argument("--out-dir", type=Path, default=root / "build/private/decompiled_scaffold")
     parser.add_argument("--summary-out", type=Path, default=root / "docs/cpp_scaffold_summary.json")
     parser.add_argument("--max-funcs-per-file", type=int, default=250)
@@ -611,11 +642,19 @@ def main() -> int:
                 if item.get("address"):
                     decompiled_by_addr[item["address"]] = item
 
+    recovered_symbols: dict[str, dict[str, Any]] = {}
+    if args.symbols.is_file():
+        sym_data = json.loads(args.symbols.read_text(encoding="utf-8"))
+        for item in sym_data.get("symbols", []):
+            if item.get("address"):
+                recovered_symbols[item["address"]] = item
+
     result = build_scaffold(
         classification,
         rtti_data,
         inventory,
         decompiled_by_addr=decompiled_by_addr,
+        recovered_symbols=recovered_symbols,
         include_unknown=args.include_unknown,
         max_funcs_per_file=args.max_funcs_per_file,
     )
