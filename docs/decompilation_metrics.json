@@ -4,10 +4,10 @@
     "total_functions": 58872,
     "classified_functions_percent": 100.0,
     "classified_bytes_percent": 100.0,
-    "named_functions": 12674,
-    "named_functions_percent": 21.53,
+    "named_functions": 22025,
+    "named_functions_percent": 37.41,
     "unique_source_units": 49,
-    "decompiled_bodies_injected": 47
+    "decompiled_bodies_injected": 792
   },
   "rtti": {
     "classes": 525,

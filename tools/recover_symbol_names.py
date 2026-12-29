@@ -221,37 +221,54 @@ def recover_symbols(
         records.append(rec)
         by_addr[addr] = rec
 
-    # Pass 2: Direct HLE wrapper & middleware/helper callee naming
+    # Pass 2: Iterative multi-hop callee/caller & middleware wrapper naming (up to 3 hops)
     mw_prefix = {"Havok": "Physics", "Wwise": "Audio", "Scaleform": "UI", "Bink": "Video"}
+    callers_by_addr: dict[str, list[str]] = {}
     for rec in records:
-        if rec["name"] is not None:
-            continue
-        callees = rec["callees"]
-        if len(callees) == 1 and callees[0] in hle_imports:
-            hle_name = clean_symbol_part(hle_imports[callees[0]])
-            if hle_name:
-                rec["name"] = f"wrap_{hle_name}_{rec['address'][2:].lower()}"
-                rec["kind"] = "hle_wrapper"
-                rec["evidence"] = f"calls {hle_name}"
-        elif callees:
-            # Propagate from a unique named callee or middleware module
-            named_callees = [by_addr[c]["name"] for c in callees if c in by_addr and by_addr[c]["name"]]
-            if len(named_callees) == 1:
-                base_n = named_callees[0][:40]
-                rec["name"] = f"helper_{base_n}_{rec['address'][2:].lower()}"
-                rec["kind"] = "callee_helper"
-                rec["evidence"] = f"calls {named_callees[0]}"
-            elif rec["bucket"] == "game":
-                mw_hits = {
-                    mw_prefix[by_addr[c]["module"]]
-                    for c in callees
-                    if c in by_addr and by_addr[c]["module"] in mw_prefix
-                }
-                if len(mw_hits) == 1:
-                    pfx = next(iter(mw_hits))
-                    rec["name"] = f"{pfx}_bridge_{rec['address'][2:].lower()}"
-                    rec["kind"] = "middleware_wrapper"
-                    rec["evidence"] = f"bridges {pfx}"
+        for c in rec["callees"]:
+            callers_by_addr.setdefault(c, []).append(rec["address"])
+
+    for hop in range(3):
+        updates: list[tuple[dict[str, Any], str, str, str]] = []
+        for rec in records:
+            if rec["name"] is not None:
+                continue
+            callees = rec["callees"]
+            short = rec["address"][2:].lower()
+            if hop == 0 and len(callees) == 1 and callees[0] in hle_imports:
+                hle_name = clean_symbol_part(hle_imports[callees[0]])
+                if hle_name:
+                    updates.append((rec, f"wrap_{hle_name}_{short}", "hle_wrapper", f"calls {hle_name}"))
+                    continue
+            if callees:
+                named_callees = [by_addr[c]["name"] for c in callees if c in by_addr and by_addr[c]["name"]]
+                if len(named_callees) == 1:
+                    base_n = re.sub(r"_[0-9a-f]{8}$", "", named_callees[0])[:36]
+                    updates.append((rec, f"helper_{base_n}_{short}", "callee_helper", f"calls {named_callees[0]}"))
+                    continue
+                if rec["bucket"] == "game":
+                    mw_hits = {
+                        mw_prefix[by_addr[c]["module"]]
+                        for c in callees
+                        if c in by_addr and by_addr[c]["module"] in mw_prefix
+                    }
+                    if len(mw_hits) == 1:
+                        pfx = next(iter(mw_hits))
+                        updates.append((rec, f"{pfx}_bridge_{short}", "middleware_wrapper", f"bridges {pfx}"))
+                        continue
+            # Caller-based naming for unnamed leaf helpers with a unique named caller
+            callers = callers_by_addr.get(rec["address"], [])
+            named_callers = [by_addr[c]["name"] for c in callers if c in by_addr and by_addr[c]["name"]]
+            if len(named_callers) == 1:
+                base_n = re.sub(r"_[0-9a-f]{8}$", "", named_callers[0])[:36]
+                updates.append((rec, f"sub_{base_n}_{short}", "caller_helper", f"called by {named_callers[0]}"))
+
+        if not updates:
+            break
+        for rec, new_name, new_kind, new_ev in updates:
+            rec["name"] = new_name
+            rec["kind"] = new_kind
+            rec["evidence"] = new_ev
 
     # Pass 3: Propagate source_unit between bounded neighbors in the same (bucket, module)
     records.sort(key=lambda r: r["va"])
