@@ -140,6 +140,65 @@ def topo_sort_classes(classes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
+def cluster_functions_by_callgraph(
+    mod_funcs: list[dict[str, Any]],
+    inv_by_addr: dict[str, dict[str, Any]],
+    max_funcs_per_file: int,
+) -> list[list[dict[str, Any]]]:
+    """Group functions without a source_unit by call-graph connected components, then chunk."""
+    if len(mod_funcs) <= max_funcs_per_file:
+        return [mod_funcs]
+
+    addr_set = {fn["address"] for fn in mod_funcs}
+    fn_by_addr = {fn["address"]: fn for fn in mod_funcs}
+    adj: dict[str, list[str]] = defaultdict(list)
+    for fn in mod_funcs:
+        a = fn["address"]
+        ie = inv_by_addr.get(a, {})
+        for nb in (ie.get("callees") or []) + (ie.get("callers") or []):
+            if nb in addr_set and nb != a:
+                adj[a].append(nb)
+                adj[nb].append(a)
+
+    visited: set[str] = set()
+    components: list[list[dict[str, Any]]] = []
+    for fn in sorted(mod_funcs, key=lambda x: int(x["address"], 16)):
+        start = fn["address"]
+        if start in visited:
+            continue
+        comp: list[dict[str, Any]] = []
+        stack = [start]
+        visited.add(start)
+        while stack:
+            cur = stack.pop()
+            comp.append(fn_by_addr[cur])
+            for nb in adj.get(cur, ()):
+                if nb not in visited:
+                    visited.add(nb)
+                    stack.append(nb)
+        comp.sort(key=lambda x: int(x["address"], 16))
+        components.append(comp)
+
+    # Pack small components together and split oversized components cleanly
+    chunks: list[list[dict[str, Any]]] = []
+    cur_bucket: list[dict[str, Any]] = []
+    for comp in components:
+        if len(comp) > max_funcs_per_file:
+            if cur_bucket:
+                chunks.append(cur_bucket)
+                cur_bucket = []
+            for i in range(0, len(comp), max_funcs_per_file):
+                chunks.append(comp[i : i + max_funcs_per_file])
+        elif len(cur_bucket) + len(comp) > max_funcs_per_file:
+            chunks.append(cur_bucket)
+            cur_bucket = list(comp)
+        else:
+            cur_bucket.extend(comp)
+    if cur_bucket:
+        chunks.append(cur_bucket)
+    return chunks
+
+
 def build_scaffold(
     classification: dict[str, Any],
     rtti_data: dict[str, Any],
@@ -255,6 +314,24 @@ def build_scaffold(
         "} // namespace lbpk",
         "",
     ])
+
+    # Collect any DAT_xxxxxxxx guest globals referenced in Ghidra decompiled bodies
+    dat_globals: set[str] = set()
+    for dec in (decompiled_by_addr or {}).values():
+        txt = dec.get("body") or dec.get("normalized_c") or ""
+        dat_globals.update(re.findall(r"\bDAT_([0-9a-fA-F]{8})\b", txt))
+
+    dat_lines = [
+        "// Guest global addresses referenced by Ghidra-decompiled functions.",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "",
+        "namespace lbpk::globals {",
+    ]
+    for hex_addr in sorted(dat_globals):
+        dat_lines.append(f"inline constexpr lbpk::GuestAddr DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
+    dat_lines.extend(["} // namespace lbpk::globals", ""])
+    files["include/lbpk/globals.hpp"] = "\n".join(dat_lines)
 
     files["include/spu/spu_task.hpp"] = "\n".join([
         "// Shared C++20 SPU task context for ported SPU raw jobs and ELF images.",
@@ -397,10 +474,7 @@ def build_scaffold(
         used_mod_stems.add(f"{sub}/{base_stem}".lower())
 
         total = len(mod_funcs)
-        chunks = [
-            mod_funcs[i : i + max_funcs_per_file]
-            for i in range(0, total, max_funcs_per_file)
-        ]
+        chunks = cluster_functions_by_callgraph(mod_funcs, inv_by_addr, max_funcs_per_file)
         multi_shard = len(chunks) > 1
         seen_fn_names = seen_fn_names_by_ns[ns_name]
 
