@@ -47,10 +47,24 @@ def build_symbol_lookup(classification: dict[str, Any]) -> dict[str, str]:
     return lookup
 
 
+KNOWN_CONSTANTS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b0x3f800000\b", re.I), "1.0f"),
+    (re.compile(r"\b0xbf800000\b", re.I), "-1.0f"),
+    (re.compile(r"\b0x3f000000\b", re.I), "0.5f"),
+    (re.compile(r"\b0x40000000\b", re.I), "2.0f"),
+    (re.compile(r"\b0x80010001\b", re.I), "0x80010001 /* CELL_EAGAIN */"),
+    (re.compile(r"\b0x80010002\b", re.I), "0x80010002 /* CELL_EINVAL */"),
+    (re.compile(r"\b0x80010003\b", re.I), "0x80010003 /* CELL_EBUSY */"),
+    (re.compile(r"\b0x80010006\b", re.I), "0x80010006 /* CELL_ENOENT */"),
+]
+
+
 def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = None) -> str:
-    """Normalize Ghidra C output toward modern C++20 types, nullptr, and clean locals."""
+    """Normalize Ghidra C output toward modern C++20 types, nullptr, constants, and clean locals."""
     out = c_code
     for pat, repl in GHIDRA_TYPE_REPLACEMENTS:
+        out = pat.sub(repl, out)
+    for pat, repl in KNOWN_CONSTANTS:
         out = pat.sub(repl, out)
     # Replace C-style null pointer casts like (int *)0x0 or (void *)0x0 with nullptr
     out = re.sub(r"\([A-Za-z_][A-Za-z0-9_:<>\s]*\*\)\s*0x0\b", "nullptr", out)

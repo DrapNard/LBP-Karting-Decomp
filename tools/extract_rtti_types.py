@@ -374,11 +374,30 @@ def recover_class_fields(
                     if op in (14, 15, 32, 34, 40, 42, 58) and rd in this_regs:
                         this_regs.discard(rd)
 
-        cls["fields"] = [
-            {"offset": f"0x{o:x}", "offset_int": o, "type": t, "size": s}
-            for o, (t, s) in sorted(fields_by_off.items())
-        ]
-        cls["estimated_size"] = max((o + s for o, (_t, s) in fields_by_off.items()), default=4)
+        # Merge 3 or 4 contiguous f32 fields into Vec3 / Vec4
+        sorted_offs = sorted(fields_by_off)
+        merged_fields: list[dict[str, Any]] = []
+        idx_o = 0
+        while idx_o < len(sorted_offs):
+            o = sorted_offs[idx_o]
+            t, s = fields_by_off[o]
+            if t == "f32" and idx_o + 2 < len(sorted_offs):
+                if (
+                    fields_by_off.get(o + 4) == ("f32", 4)
+                    and fields_by_off.get(o + 8) == ("f32", 4)
+                ):
+                    if fields_by_off.get(o + 12) == ("f32", 4):
+                        merged_fields.append({"offset": f"0x{o:x}", "offset_int": o, "type": "Vec4", "size": 16})
+                        idx_o += 4
+                        continue
+                    merged_fields.append({"offset": f"0x{o:x}", "offset_int": o, "type": "Vec3", "size": 12})
+                    idx_o += 3
+                    continue
+            merged_fields.append({"offset": f"0x{o:x}", "offset_int": o, "type": t, "size": s})
+            idx_o += 1
+
+        cls["fields"] = merged_fields
+        cls["estimated_size"] = max((f["offset_int"] + f["size"] for f in merged_fields), default=4)
 
 
 def render_cpp_header(rtti_data: dict[str, Any]) -> str:

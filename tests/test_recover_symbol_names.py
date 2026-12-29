@@ -48,6 +48,37 @@ class RecoverSymbolNamesTests(unittest.TestCase):
         self.assertEqual(by_addr["0x00010020"]["source_unit"], "RenderQueuePlat")
         self.assertEqual(by_addr["0x00010020"]["kind"], "unit_locality")
 
+    def test_dispatch_leaf_and_middleware_wrapper_naming(self) -> None:
+        ppu_funcs = [
+            {"address": "0x00030000", "callees": []},
+            {"address": "0x00030010", "callees": ["0x00030000"]},
+            {"address": "0x00030020", "callees": ["0x00030000", "0x00030030"]},
+            {"address": "0x00030030", "callees": []},
+        ]
+        clf = {
+            "functions": [
+                {"address": "0x00030000", "bucket": "middleware", "module": "Havok"},
+                {"address": "0x00030010", "bucket": "game", "module": "UFG.Kart"},
+                {"address": "0x00030020", "bucket": "game", "module": "UFG.Kart"},
+                {"address": "0x00030030", "bucket": "middleware", "module": "Havok"},
+            ]
+        }
+        res = recover_symbols(
+            ppu_funcs,
+            clf,
+            hle_imports={},
+            registry_symbols={},
+            strings_by_addr={},
+            dispatch_symbols={"0x00030000": "tbl_parseInt_00030000"},
+            leaf_symbols={"0x00030030": ("get_field_10_00030030", "lwz r3, 0x10(r3); blr")},
+        )
+        by_addr = {s["address"]: s for s in res["symbols"]}
+        self.assertEqual(by_addr["0x00030000"]["kind"], "dispatch_table")
+        self.assertEqual(by_addr["0x00030030"]["kind"], "trivial_leaf")
+        self.assertEqual(by_addr["0x00030010"]["kind"], "callee_helper")
+        self.assertEqual(by_addr["0x00030020"]["kind"], "middleware_wrapper")
+        self.assertTrue(by_addr["0x00030020"]["name"].startswith("Physics_bridge_"))
+
 
 if __name__ == "__main__":
     unittest.main()

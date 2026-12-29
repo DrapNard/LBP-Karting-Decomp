@@ -305,6 +305,9 @@ def build_scaffold(
         "using ByteSpan = std::span<std::byte>;",
         "using ConstByteSpan = std::span<const std::byte>;",
         "",
+        "struct Vec3 { f32 x{}; f32 y{}; f32 z{}; };",
+        "struct Vec4 { f32 x{}; f32 y{}; f32 z{}; f32 w{}; };",
+        "",
         "template <typename T>",
         "concept GuestPod = std::is_trivially_copyable_v<T>;",
         "",
@@ -350,6 +353,47 @@ def build_scaffold(
         "    }",
         "};",
         "} // namespace lbpk::spu",
+        "",
+    ])
+
+    files["include/platform/fs.hpp"] = "\n".join([
+        "// Platform C++20 filesystem abstraction (replacing cellFs / sys_fs).",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "#include <string_view>",
+        "",
+        "namespace lbpk::platform::fs {",
+        "struct FileHandle { lbpk::u64 fd{0}; bool valid() const noexcept { return fd != 0U; } };",
+        "lbpk::s32 open(std::string_view path, FileHandle& out);",
+        "lbpk::s32 read(FileHandle handle, lbpk::ByteSpan dst, lbpk::u64& bytes_read);",
+        "lbpk::s32 close(FileHandle handle);",
+        "} // namespace lbpk::platform::fs",
+        "",
+    ])
+
+    files["include/platform/sync.hpp"] = "\n".join([
+        "// Platform C++20 synchronization abstraction (replacing sys_event_flag / cellSync).",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "",
+        "namespace lbpk::platform::sync {",
+        "struct EventFlag { lbpk::u64 id{0}; lbpk::u64 pattern{0}; };",
+        "lbpk::s32 set(EventFlag& flag, lbpk::u64 bitptn) noexcept;",
+        "lbpk::s32 clear(EventFlag& flag, lbpk::u64 bitptn) noexcept;",
+        "lbpk::s32 wait(EventFlag& flag, lbpk::u64 bitptn, lbpk::u32 mode) noexcept;",
+        "} // namespace lbpk::platform::sync",
+        "",
+    ])
+
+    files["include/platform/gfx.hpp"] = "\n".join([
+        "// Platform C++20 graphics abstraction (replacing cellGcmSys / RSX).",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "",
+        "namespace lbpk::platform::gfx {",
+        "struct FlipRequest { lbpk::u32 buffer_id{0}; lbpk::u32 label_addr{0}; lbpk::u32 label_val{0}; };",
+        "lbpk::s32 submit_flip(const FlipRequest& req) noexcept;",
+        "} // namespace lbpk::platform::gfx",
         "",
     ])
 
@@ -685,6 +729,27 @@ def build_scaffold(
         idx_lines.append(f"| `{addr}` | `{sname}` | `{mod}` | `{srel}` |")
     idx_lines.append("")
     files["SYMBOLS_INDEX.md"] = "\n".join(idx_lines)
+
+    map_lines = [
+        "# Module Architecture Map",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "    GAME[game/*] --> MW[middleware/*]",
+        "    GAME --> PLAT[platform/*]",
+        "    GAME --> SPU[spu/*]",
+        "    MW --> PLAT",
+        "    PLAT --> SDK[sdk/HLE_Imports]",
+        "    GAME --> CRT[crt/*]",
+        "```",
+        "",
+        "| Layer / Folder | Classes | Functions |",
+        "|---|---:|---:|",
+    ]
+    for row in summary["subfolders"]:
+        map_lines.append(f"| `{row['path']}` | {row['classes']} | {row['functions']} |")
+    map_lines.append("")
+    files["MODULE_MAP.md"] = "\n".join(map_lines)
 
     return {"summary": summary, "files": files}
 

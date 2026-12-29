@@ -33,6 +33,7 @@ from tools.classify_ppu_modules import (
 
 CPP_PATH_RE = re.compile(r"([A-Za-z0-9_]+)\.(?:cpp|c|cc|cxx|h|hpp)(?:\((\d+)\))?", re.I)
 CLASS_METHOD_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})::([A-Za-z_~][A-Za-z0-9_]{1,})\b")
+BRACKET_CLASS_RE = re.compile(r"^\[([A-Za-z_][A-Za-z0-9_]{2,32})\]")
 IDENT_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
@@ -67,6 +68,13 @@ def infer_name_from_strings(addr: str, strings: list[str]) -> tuple[str | None, 
                 return f"{cls}__{meth}_{short_addr}", cls, s[:120]
 
     for s in strings:
+        m_br = BRACKET_CLASS_RE.search(s.strip())
+        if m_br:
+            tag = clean_symbol_part(m_br.group(1))
+            if tag:
+                return f"{tag}_{short_addr}", None, s[:120]
+
+    for s in strings:
         # Match concise identifier-like strings (Component, Manager, Controller, etc.)
         s_strip = s.strip()
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]{4,48}$", s_strip):
@@ -76,25 +84,100 @@ def infer_name_from_strings(addr: str, strings: list[str]) -> tuple[str | None, 
     return None, source_unit, None
 
 
+def extract_dispatch_table_symbols(
+    elf_bytes: bytes,
+    elf_info: dict[str, Any],
+    str_by_va: dict[int, str],
+    known_vas: set[int],
+) -> dict[str, str]:
+    """Extract {func_addr: symbol_name} from [string_ptr, opd_ptr] tables in ELF."""
+    import struct
+    toc_base = elf_info.get("toc_base", 0)
+    if not toc_base:
+        return {}
+    opd_to_fn: dict[int, int] = {}
+    for sv, so, ss in elf_info["loads"]:
+        if (sv, so, ss) in elf_info["text_ranges"]:
+            continue
+        ch = elf_bytes[so : so + ss]
+        for i in range(0, len(ch) - 8, 4):
+            fn, tc = struct.unpack_from(">II", ch, i)
+            if tc == toc_base and fn in known_vas:
+                opd_to_fn[sv + i] = fn
+
+    found: dict[str, str] = {}
+    for sv, so, ss in elf_info["loads"]:
+        if (sv, so, ss) in elf_info["text_ranges"]:
+            continue
+        ch = elf_bytes[so : so + ss]
+        for i in range(0, len(ch) - 8, 4):
+            w0, w1 = struct.unpack_from(">II", ch, i)
+            if w0 in str_by_va and w1 in opd_to_fn:
+                s = str_by_va[w0]
+                if re.match(r"^[A-Za-z_][A-Za-z0-9_:]{2,50}$", s):
+                    fn_va = opd_to_fn[w1]
+                    addr_str = f"0x{fn_va:08X}"
+                    if addr_str not in found:
+                        found[addr_str] = f"tbl_{clean_symbol_part(s.replace('::', '__'))}_{fn_va:08x}"
+    return found
+
+
+def extract_trivial_leaf_names(
+    elf_bytes: bytes,
+    elf_info: dict[str, Any],
+    funcs_sorted: list[tuple[int, int, dict[str, Any]]],
+) -> dict[str, tuple[str, str]]:
+    """Detect trivial PPC getters, setters, and constant-return leaf functions."""
+    import struct
+    va_to_off = elf_info["va_to_off"]
+    max_off = len(elf_bytes)
+    leaves: dict[str, tuple[str, str]] = {}
+
+    for va_start, size_hint, fn in funcs_sorted:
+        if not fn.get("ghidra_analyzed") or size_hint > 16 or size_hint < 8:
+            continue
+        off = va_to_off(va_start)
+        if off is None or off + 8 > max_off:
+            continue
+        w0, w1 = struct.unpack_from(">II", elf_bytes, off)
+        short = f"{va_start:08x}"
+        if w1 == 0x4E800020:  # 2-insn leaf ending in blr
+            op0 = (w0 >> 26) & 0x3F
+            rd0 = (w0 >> 21) & 0x1F
+            ra0 = (w0 >> 16) & 0x1F
+            imm0 = w0 & 0xFFFF
+            simm0 = imm0 - 0x10000 if (imm0 & 0x8000) else imm0
+            if op0 == 32 and rd0 == 3 and ra0 == 3 and 0 <= simm0 < 0x1000:  # lwz r3, d(r3)
+                leaves[fn["address"]] = (f"get_field_{simm0:x}_{short}", f"lwz r3, 0x{simm0:x}(r3); blr")
+            elif op0 == 48 and rd0 == 1 and ra0 == 3 and 0 <= simm0 < 0x1000:  # lfs f1, d(r3)
+                leaves[fn["address"]] = (f"get_f32_field_{simm0:x}_{short}", f"lfs f1, 0x{simm0:x}(r3); blr")
+            elif op0 == 36 and rd0 == 4 and ra0 == 3 and 0 <= simm0 < 0x1000:  # stw r4, d(r3)
+                leaves[fn["address"]] = (f"set_field_{simm0:x}_{short}", f"stw r4, 0x{simm0:x}(r3); blr")
+            elif op0 == 14 and rd0 == 3 and ra0 == 0:  # li r3, simm
+                tag = f"neg{-simm0}" if simm0 < 0 else str(simm0)
+                leaves[fn["address"]] = (f"const_ret_{tag}_{short}", f"li r3, {simm0}; blr")
+    return leaves
+
+
 def recover_symbols(
     ppu_functions: list[dict[str, Any]],
     classification: dict[str, Any],
     hle_imports: dict[str, str],
     registry_symbols: dict[str, str],
     strings_by_addr: dict[str, list[str]],
+    dispatch_symbols: dict[str, str] | None = None,
+    leaf_symbols: dict[str, tuple[str, str]] | None = None,
     unit_window_bytes: int = 4096,
 ) -> dict[str, Any]:
     """Recover symbol names and translation-unit groupings for PPU functions."""
     clf_by_addr = {fn["address"]: fn for fn in classification.get("functions", [])}
-    inv_by_addr = {fn["address"]: fn for fn in ppu_functions}
     records: list[dict[str, Any]] = []
     by_addr: dict[str, dict[str, Any]] = {}
 
-    # Pass 1: Direct sources (registry, HLE NID, strings)
+    # Pass 1: Direct sources (registry, HLE NID, dispatch tables, strings, trivial leaves)
     for fn in ppu_functions:
         addr = fn["address"]
         va = int(addr, 16)
-        short_addr = addr[2:].lower()
         clf_entry = clf_by_addr.get(addr, {})
         name: str | None = None
         source_unit: str | None = None
@@ -109,6 +192,10 @@ def recover_symbols(
             name = clean_symbol_part(registry_symbols[addr].replace("::", "__"))
             kind = "semantic_registry"
             evidence = f"registry:{registry_symbols[addr]}"
+        elif dispatch_symbols and addr in dispatch_symbols:
+            name = dispatch_symbols[addr]
+            kind = "dispatch_table"
+            evidence = f"table:{name}"
         elif addr in strings_by_addr:
             inferred_name, unit, ev = infer_name_from_strings(addr, strings_by_addr[addr])
             if inferred_name:
@@ -116,6 +203,9 @@ def recover_symbols(
                 source_unit = unit
                 kind = "string_assert" if unit else "string_ident"
                 evidence = ev
+        elif leaf_symbols and addr in leaf_symbols:
+            name, evidence = leaf_symbols[addr]
+            kind = "trivial_leaf"
 
         rec = {
             "address": addr,
@@ -131,7 +221,8 @@ def recover_symbols(
         records.append(rec)
         by_addr[addr] = rec
 
-    # Pass 2: Direct HLE wrapper naming (functions whose only callee is a named HLE import)
+    # Pass 2: Direct HLE wrapper & middleware/helper callee naming
+    mw_prefix = {"Havok": "Physics", "Wwise": "Audio", "Scaleform": "UI", "Bink": "Video"}
     for rec in records:
         if rec["name"] is not None:
             continue
@@ -142,6 +233,25 @@ def recover_symbols(
                 rec["name"] = f"wrap_{hle_name}_{rec['address'][2:].lower()}"
                 rec["kind"] = "hle_wrapper"
                 rec["evidence"] = f"calls {hle_name}"
+        elif callees:
+            # Propagate from a unique named callee or middleware module
+            named_callees = [by_addr[c]["name"] for c in callees if c in by_addr and by_addr[c]["name"]]
+            if len(named_callees) == 1:
+                base_n = named_callees[0][:40]
+                rec["name"] = f"helper_{base_n}_{rec['address'][2:].lower()}"
+                rec["kind"] = "callee_helper"
+                rec["evidence"] = f"calls {named_callees[0]}"
+            elif rec["bucket"] == "game":
+                mw_hits = {
+                    mw_prefix[by_addr[c]["module"]]
+                    for c in callees
+                    if c in by_addr and by_addr[c]["module"] in mw_prefix
+                }
+                if len(mw_hits) == 1:
+                    pfx = next(iter(mw_hits))
+                    rec["name"] = f"{pfx}_bridge_{rec['address'][2:].lower()}"
+                    rec["kind"] = "middleware_wrapper"
+                    rec["evidence"] = f"bridges {pfx}"
 
     # Pass 3: Propagate source_unit between bounded neighbors in the same (bucket, module)
     records.sort(key=lambda r: r["va"])
@@ -233,8 +343,19 @@ def main() -> int:
         key=lambda x: x[0],
     )
     strings_by_addr = extract_function_strings(elf_bytes, elf_info, str_by_va, funcs_sorted)
+    known_vas = {int(fn["address"], 16) for fn in inv["ppu_functions"]}
+    dispatch_symbols = extract_dispatch_table_symbols(elf_bytes, elf_info, str_by_va, known_vas)
+    leaf_symbols = extract_trivial_leaf_names(elf_bytes, elf_info, funcs_sorted)
 
-    res = recover_symbols(inv["ppu_functions"], clf, hle_imports, reg_symbols, strings_by_addr)
+    res = recover_symbols(
+        inv["ppu_functions"],
+        clf,
+        hle_imports,
+        reg_symbols,
+        strings_by_addr,
+        dispatch_symbols=dispatch_symbols,
+        leaf_symbols=leaf_symbols,
+    )
     args.private_out.parent.mkdir(parents=True, exist_ok=True)
     args.private_out.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
     args.summary_out.parent.mkdir(parents=True, exist_ok=True)

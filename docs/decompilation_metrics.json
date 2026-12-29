@@ -1,0 +1,26 @@
+{
+  "schema": "lbpk.decompilation-metrics.v1",
+  "ppu": {
+    "total_functions": 58872,
+    "classified_functions_percent": 100.0,
+    "classified_bytes_percent": 100.0,
+    "named_functions": 12674,
+    "named_functions_percent": 21.53,
+    "unique_source_units": 49,
+    "decompiled_bodies_injected": 47
+  },
+  "rtti": {
+    "classes": 525,
+    "inheritance_edges": 432,
+    "vtables": 517,
+    "virtual_functions": 2438,
+    "recovered_fields": 658
+  },
+  "cpp20_scaffold": {
+    "subfolders": 26,
+    "headers": 867,
+    "sources": 790,
+    "cmake_targets": 9,
+    "total_stubs": 61247
+  }
+}

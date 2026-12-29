@@ -1,16 +1,20 @@
 {
   "schema": "lbpk.recovered-symbols-summary.v1",
   "total_functions": 58872,
-  "named_functions": 4324,
+  "named_functions": 12674,
   "functions_with_source_unit": 341,
   "unique_source_units": 49,
   "kind_counts": {
-    "unnamed": 54548,
-    "string_ident": 3476,
+    "unnamed": 46198,
+    "callee_helper": 6684,
+    "string_ident": 3472,
+    "middleware_wrapper": 1174,
+    "trivial_leaf": 495,
     "hle_nid": 393,
     "string_assert": 236,
-    "unit_locality": 97,
     "hle_wrapper": 86,
-    "semantic_registry": 36
+    "unit_locality": 78,
+    "semantic_registry": 36,
+    "dispatch_table": 20
   }
 }
