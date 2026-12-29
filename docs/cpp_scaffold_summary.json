@@ -1,0 +1,130 @@
+{
+  "schema": "lbpk.cpp-scaffold-summary.v2",
+  "subfolder_count": 24,
+  "header_count": 539,
+  "source_count": 538,
+  "total_classes_emitted": 481,
+  "total_function_stubs_emitted": 49693,
+  "subfolders": [
+    {
+      "path": "crt",
+      "classes": 0,
+      "functions": 3205
+    },
+    {
+      "path": "game/ai",
+      "classes": 0,
+      "functions": 1254
+    },
+    {
+      "path": "game/animation",
+      "classes": 0,
+      "functions": 2
+    },
+    {
+      "path": "game/classes",
+      "classes": 76,
+      "functions": 989
+    },
+    {
+      "path": "game/core",
+      "classes": 0,
+      "functions": 29158
+    },
+    {
+      "path": "game/kart",
+      "classes": 0,
+      "functions": 69
+    },
+    {
+      "path": "game/lua",
+      "classes": 0,
+      "functions": 1661
+    },
+    {
+      "path": "game/net",
+      "classes": 0,
+      "functions": 1
+    },
+    {
+      "path": "game/render",
+      "classes": 0,
+      "functions": 670
+    },
+    {
+      "path": "game/track",
+      "classes": 0,
+      "functions": 898
+    },
+    {
+      "path": "game/ui",
+      "classes": 0,
+      "functions": 2001
+    },
+    {
+      "path": "middleware/bink",
+      "classes": 0,
+      "functions": 108
+    },
+    {
+      "path": "middleware/havok",
+      "classes": 0,
+      "functions": 342
+    },
+    {
+      "path": "middleware/havok/ai",
+      "classes": 1,
+      "functions": 20
+    },
+    {
+      "path": "middleware/havok/animation",
+      "classes": 16,
+      "functions": 153
+    },
+    {
+      "path": "middleware/havok/core",
+      "classes": 91,
+      "functions": 778
+    },
+    {
+      "path": "middleware/havok/physics",
+      "classes": 256,
+      "functions": 3172
+    },
+    {
+      "path": "middleware/havok/scene",
+      "classes": 36,
+      "functions": 154
+    },
+    {
+      "path": "middleware/havok/serialize",
+      "classes": 5,
+      "functions": 20
+    },
+    {
+      "path": "middleware/scaleform",
+      "classes": 0,
+      "functions": 3369
+    },
+    {
+      "path": "middleware/wwise",
+      "classes": 0,
+      "functions": 1087
+    },
+    {
+      "path": "sdk",
+      "classes": 0,
+      "functions": 542
+    },
+    {
+      "path": "spu/elf_images",
+      "classes": 0,
+      "functions": 25
+    },
+    {
+      "path": "spu/raw_jobs",
+      "classes": 0,
+      "functions": 15
+    }
+  ]
+}

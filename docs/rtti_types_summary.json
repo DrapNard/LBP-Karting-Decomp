@@ -1,0 +1,16 @@
+{
+  "schema": "lbpk.rtti-types-summary.v1",
+  "rtti_name_strings": 783,
+  "type_info_count": 525,
+  "inheritance_edges": 432,
+  "vtable_count": 517,
+  "total_vtable_slots": 5881,
+  "unique_virtual_functions": 2438,
+  "domain_counts": {
+    "middleware:Havok": 423,
+    "unknown:unknown": 94,
+    "game:UFG.AI": 6,
+    "game:UFG.Core": 2
+  },
+  "total_recovered_fields": 683
+}
