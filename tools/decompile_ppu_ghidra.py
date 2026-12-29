@@ -48,7 +48,7 @@ def build_symbol_lookup(classification: dict[str, Any]) -> dict[str, str]:
 
 
 def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = None) -> str:
-    """Normalize Ghidra C output toward modern C++20 types, nullptr, and field hints."""
+    """Normalize Ghidra C output toward modern C++20 types, nullptr, and clean locals."""
     out = c_code
     for pat, repl in GHIDRA_TYPE_REPLACEMENTS:
         out = pat.sub(repl, out)
@@ -60,6 +60,11 @@ def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = Non
         lambda m: f"/* field_{m.group(3).lower()} */ *({m.group(1)}*)({m.group(2)} + 0x{m.group(3).lower()})",
         out,
     )
+    # Rename generic Ghidra parameters & locals to cleaner identifiers
+    if re.search(r"\bparam_1\s*\+\s*0x[0-9a-fA-F]+", out):
+        out = re.sub(r"\bparam_1\b", "self", out)
+    out = re.sub(r"\bparam_(\d+)\b", lambda m: f"arg{int(m.group(1)) - 1}", out)
+    out = re.sub(r"\b([a-z]{1,3})Var(\d+)\b", lambda m: f"{m.group(1)}_{m.group(2)}", out)
     # Remove redundant trailing `return;` before closing brace of void functions
     out = re.sub(r"\n\s*return;\s*\n(\})", r"\n\1", out)
     if symbol_map:
@@ -68,6 +73,24 @@ def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = Non
             return symbol_map.get(addr, m.group(0))
         out = re.sub(r"\bFUN_([0-9a-fA-F]{8})\b", repl_fun, out)
     return out
+
+
+def extract_signature_and_body(normalized_c: str) -> tuple[str, str]:
+    """Split a normalized Ghidra function into (signature_line, inner_body)."""
+    lines = normalized_c.strip().splitlines()
+    brace_idx = next((i for i, ln in enumerate(lines) if ln.strip() == "{"), None)
+    if brace_idx is None:
+        return "", normalized_c.strip()
+    sig = " ".join(ln.strip() for ln in lines[:brace_idx] if ln.strip())
+    end_idx = len(lines) - 1
+    while end_idx > brace_idx and lines[end_idx].strip() != "}":
+        end_idx -= 1
+    body_lines = lines[brace_idx + 1 : end_idx] if end_idx > brace_idx else lines[brace_idx + 1 :]
+    # Dedent common 2-space Ghidra indentation
+    cleaned: list[str] = []
+    for ln in body_lines:
+        cleaned.append(ln[2:] if ln.startswith("  ") else ln)
+    return sig, "\n".join(cleaned).strip("\n")
 
 
 def select_module_addresses(
@@ -94,6 +117,7 @@ def main() -> int:
     parser.add_argument("--project-dir", type=Path, default=root / "build/analysis/ghidra-ppu")
     parser.add_argument("--project-name", default="lbpk_inventory")
     parser.add_argument("--out-dir", type=Path, default=root / "build/private/decompiled_ghidra")
+    parser.add_argument("--reformat-only", action="store_true", help="Re-normalize existing .raw.jsonl without launching Ghidra")
     args = parser.parse_args()
 
     clf = json.loads(args.classification.read_text(encoding="utf-8"))
@@ -101,11 +125,6 @@ def main() -> int:
     if not addrs:
         raise SystemExit(f"No functions found for module: {args.module}")
 
-    headless = args.ghidra_dir / "support/analyzeHeadless"
-    if not headless.is_file():
-        raise SystemExit(f"Ghidra analyzeHeadless not found: {headless}")
-
-    script_dir = root / "tools/ghidra"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     safe_mod = re.sub(r"[^A-Za-z0-9_]", "_", args.module)
     raw_jsonl = args.out_dir / f"{safe_mod}.raw.jsonl"
@@ -113,29 +132,35 @@ def main() -> int:
     out_json = args.out_dir / f"{safe_mod}.decompiled.json"
     symbol_map = build_symbol_lookup(clf)
 
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
-        tf.write("\n".join(addrs) + "\n")
-        addr_file = Path(tf.name)
-
-    try:
-        cmd = [
-            str(headless),
-            str(args.project_dir),
-            args.project_name,
-            "-process",
-            "EBOOT.elf",
-            "-noanalysis",
-            "-readOnly",
-            "-scriptPath",
-            str(script_dir),
-            "-postScript",
-            "DecompileModuleFunctions.java",
-            str(addr_file),
-            str(raw_jsonl),
-        ]
-        subprocess.run(cmd, check=True)
-    finally:
-        addr_file.unlink(missing_ok=True)
+    if not args.reformat_only:
+        headless = args.ghidra_dir / "support/analyzeHeadless"
+        if not headless.is_file():
+            raise SystemExit(f"Ghidra analyzeHeadless not found: {headless}")
+        script_dir = root / "tools/ghidra"
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
+            tf.write("\n".join(addrs) + "\n")
+            addr_file = Path(tf.name)
+        try:
+            cmd = [
+                str(headless),
+                str(args.project_dir),
+                args.project_name,
+                "-process",
+                "EBOOT.elf",
+                "-noanalysis",
+                "-readOnly",
+                "-scriptPath",
+                str(script_dir),
+                "-postScript",
+                "DecompileModuleFunctions.java",
+                str(addr_file),
+                str(raw_jsonl),
+            ]
+            subprocess.run(cmd, check=True)
+        finally:
+            addr_file.unlink(missing_ok=True)
+    elif not raw_jsonl.is_file():
+        raise SystemExit(f"--reformat-only requested but missing: {raw_jsonl}")
 
     cpp_lines = [
         f"// Auto-decompiled via Ghidra DecompInterface for module: {args.module}",
@@ -151,6 +176,7 @@ def main() -> int:
         if rec.get("status") == "ok":
             ok_count += 1
             norm_c = normalize_ghidra_c_code(rec["c_code"], symbol_map)
+            sig_line, body_only = extract_signature_and_body(norm_c)
             cpp_lines.append(f"// address: {rec['address']} | ghidra_name: {rec['name']}")
             cpp_lines.append(norm_c)
             cpp_lines.append("")
@@ -158,7 +184,9 @@ def main() -> int:
                 "address": rec["address"],
                 "name": rec["name"],
                 "signature": rec.get("signature", ""),
+                "normalized_signature": sig_line,
                 "normalized_c": norm_c,
+                "body": body_only,
             })
         else:
             cpp_lines.append(f"// address: {rec.get('address')} | status: {rec.get('status')} ({rec.get('error', '')})")

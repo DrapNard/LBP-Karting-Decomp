@@ -442,9 +442,12 @@ def build_scaffold(
                     src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
                 src_lines.append(f"void {fn_name}() {{")
                 dec = (decompiled_by_addr or {}).get(addr)
-                if dec and dec.get("normalized_c"):
+                body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
+                if body_text:
+                    if dec.get("normalized_signature"):
+                        src_lines.append(f"    // ghidra_sig: {dec['normalized_signature']}")
                     src_lines.append("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")
-                    for dl in dec["normalized_c"].splitlines():
+                    for dl in body_text.splitlines():
                         src_lines.append(f"    {dl}" if dl else "")
                     src_lines.append("#else")
                     src_lines.append("    // TODO: port Ghidra draft above to native C++20")
@@ -511,6 +514,7 @@ def build_scaffold(
         cmake_lines.extend([
             ")",
             f"target_compile_features({tgt} PUBLIC cxx_std_20)",
+            f"target_compile_options({tgt} PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Werror -Wsuggest-override>)",
             f"target_include_directories({tgt} PUBLIC ${{CMAKE_CURRENT_SOURCE_DIR}}/include)",
             "",
         ])
@@ -568,6 +572,16 @@ def build_scaffold(
     ])
     files["ARCHITECTURE.md"] = "\n".join(arch_lines)
 
+    files[".clang-format"] = "\n".join([
+        "BasedOnStyle: LLVM",
+        "IndentWidth: 4",
+        "ColumnLimit: 100",
+        "NamespaceIndentation: None",
+        "BreakBeforeBraces: Attach",
+        "SortIncludes: CaseInsensitive",
+        "",
+    ])
+
     return {"summary": summary, "files": files}
 
 
@@ -582,6 +596,7 @@ def main() -> int:
     parser.add_argument("--summary-out", type=Path, default=root / "docs/cpp_scaffold_summary.json")
     parser.add_argument("--max-funcs-per-file", type=int, default=250)
     parser.add_argument("--include-unknown", action="store_true")
+    parser.add_argument("--format", action="store_true", help="Format generated C++ files with clang-format if installed")
     args = parser.parse_args()
 
     classification = json.loads(args.classification.read_text(encoding="utf-8"))
@@ -612,6 +627,20 @@ def main() -> int:
 
     args.summary_out.parent.mkdir(parents=True, exist_ok=True)
     args.summary_out.write_text(json.dumps(result["summary"], indent=2) + "\n", encoding="utf-8")
+
+    if args.format:
+        import shutil
+        import subprocess
+        cf = shutil.which("clang-format")
+        if cf:
+            cpp_files = [
+                str(args.out_dir / rel)
+                for rel in result["files"]
+                if rel.endswith((".hpp", ".cpp"))
+            ]
+            # Format in batches to stay well within ARG_MAX
+            for i in range(0, len(cpp_files), 200):
+                subprocess.run([cf, "-i", *cpp_files[i : i + 200]], check=True)
 
     print(json.dumps(result["summary"], indent=2))
     return 0
