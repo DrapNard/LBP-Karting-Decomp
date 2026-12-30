@@ -1,14 +1,14 @@
 {
   "schema": "lbpk.cpp-scaffold-summary.v3",
   "subfolder_count": 31,
-  "header_count": 906,
-  "source_count": 828,
+  "header_count": 1026,
+  "source_count": 948,
   "header_only_classes": 71,
-  "decompiled_bodies_injected": 1569,
+  "decompiled_bodies_injected": 3538,
   "cmake_targets": {
     "lbpk_crt": 30,
     "lbpk_fallback": 11,
-    "lbpk_game": 283,
+    "lbpk_game": 403,
     "lbpk_middleware_bink": 3,
     "lbpk_middleware_havok": 424,
     "lbpk_middleware_scaleform": 18,
@@ -52,7 +52,7 @@
     {
       "path": "game/audio",
       "classes": 0,
-      "functions": 428
+      "functions": 422
     },
     {
       "path": "game/classes",
@@ -62,7 +62,7 @@
     {
       "path": "game/core",
       "classes": 0,
-      "functions": 30796
+      "functions": 30781
     },
     {
       "path": "game/kart",
@@ -102,7 +102,7 @@
     {
       "path": "game/ui",
       "classes": 0,
-      "functions": 2848
+      "functions": 2869
     },
     {
       "path": "game/video",
