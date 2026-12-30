@@ -51,8 +51,8 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
             max_funcs_per_file=2,
         )
         # Sharding: 3 functions with max_funcs_per_file=2 -> _001 and _002
-        self.assertIn("src/game/core/UFG_Core_001.cpp", res["files"])
-        self.assertIn("src/game/core/UFG_Core_002.cpp", res["files"])
+        self.assertTrue(any(k.startswith("src/game/core/UFG_Core") and k.endswith("_001.cpp") for k in res["files"]))
+        self.assertTrue(any(k.startswith("src/game/core/UFG_Core") and k.endswith("_002.cpp") for k in res["files"]))
         # Header-only hkBase (no slots/ctors -> no empty .cpp)
         self.assertIn("include/middleware/havok/core/hkBase.hpp", res["files"])
         self.assertNotIn("src/middleware/havok/core/hkBase.cpp", res["files"])

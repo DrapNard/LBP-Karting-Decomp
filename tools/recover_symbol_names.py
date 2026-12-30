@@ -228,7 +228,7 @@ def recover_symbols(
         for c in rec["callees"]:
             callers_by_addr.setdefault(c, []).append(rec["address"])
 
-    for hop in range(3):
+    for hop in range(8):
         updates: list[tuple[dict[str, Any], str, str, str]] = []
         for rec in records:
             if rec["name"] is not None:
@@ -330,6 +330,7 @@ def main() -> int:
     parser.add_argument("--classification", type=Path, default=root / "build/private/ppu_module_classification.json")
     parser.add_argument("--hle", type=Path, default=root / "build/analysis/hle_module_boundaries.json")
     parser.add_argument("--registry", type=Path, default=root / "registry/ppu_symbols.consolidated.json")
+    parser.add_argument("--decompiled-dir", type=Path, default=root / "build/private/decompiled_ghidra")
     parser.add_argument("--private-out", type=Path, default=root / "build/private/recovered_symbols.json")
     parser.add_argument("--summary-out", type=Path, default=root / "docs/recovered_symbols_summary.json")
     args = parser.parse_args()
@@ -360,6 +361,16 @@ def main() -> int:
         key=lambda x: x[0],
     )
     strings_by_addr = extract_function_strings(elf_bytes, elf_info, str_by_va, funcs_sorted)
+    if args.decompiled_dir.is_dir():
+        for jf in sorted(args.decompiled_dir.glob("*.decompiled.json")):
+            ddata = json.loads(jf.read_text(encoding="utf-8"))
+            for item in ddata.get("functions", []):
+                addr = item.get("address")
+                txt = item.get("normalized_c") or ""
+                if addr and txt:
+                    found_strs = re.findall(r'"([^"\\]{4,140})"', txt)
+                    if found_strs:
+                        strings_by_addr.setdefault(addr, []).extend(found_strs)
     known_vas = {int(fn["address"], 16) for fn in inv["ppu_functions"]}
     dispatch_symbols = extract_dispatch_table_symbols(elf_bytes, elf_info, str_by_va, known_vas)
     leaf_symbols = extract_trivial_leaf_names(elf_bytes, elf_info, funcs_sorted)

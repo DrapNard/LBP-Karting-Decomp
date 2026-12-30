@@ -140,6 +140,56 @@ def topo_sort_classes(classes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
+def semantic_game_module_override(bucket: str, module_group: str, sym_name: str | None) -> str:
+    """Route game/core functions with clear symbol prefixes into semantic submodules."""
+    if bucket != "game" or module_group != "UFG_Core" or not sym_name:
+        return module_group
+    if sym_name.startswith("Physics_bridge_"):
+        return "UFG_Physics"
+    if sym_name.startswith("Audio_bridge_"):
+        return "UFG_Audio"
+    if sym_name.startswith("Video_bridge_"):
+        return "UFG_Video"
+    if sym_name.startswith("UI_bridge_"):
+        return "UFG_UI"
+    if sym_name.startswith("wrap_"):
+        return "UFG_PlatformWrappers"
+    if sym_name.startswith(("get_field_", "get_f32_field_", "set_field_", "const_ret_")):
+        return "UFG_Accessors"
+    return module_group
+
+
+def pick_shard_hub_label(
+    chunk: list[dict[str, Any]],
+    recovered_symbols: dict[str, dict[str, Any]] | None,
+    inv_by_addr: dict[str, dict[str, Any]],
+) -> str | None:
+    """Pick a concise dominant symbol tag for a shard based on its highest-degree named function."""
+    if not recovered_symbols:
+        return None
+    best_score = -1
+    best_tag: str | None = None
+    for fn in chunk:
+        addr = fn["address"]
+        sym = recovered_symbols.get(addr, {}).get("name")
+        if not sym:
+            continue
+        ie = inv_by_addr.get(addr, {})
+        deg = len(ie.get("callers") or []) + len(ie.get("callees") or [])
+        # Prefer direct string/assert/dispatch names over propagated helper_/sub_
+        kind = recovered_symbols.get(addr, {}).get("kind", "")
+        bonus = 100 if kind in ("string_assert", "string_ident", "dispatch_table", "semantic_registry") else 0
+        score = deg + bonus
+        if score > best_score:
+            tag = re.sub(r"^(?:helper|sub|wrap|Physics_bridge|Audio_bridge|UI_bridge|Video_bridge)_", "", sym)
+            tag = re.sub(r"_[0-9a-f]{8}$", "", tag)
+            tag = sanitize_ident(tag, "")[:24].strip("_")
+            if len(tag) >= 3:
+                best_score = score
+                best_tag = tag
+    return best_tag
+
+
 def cluster_functions_by_callgraph(
     mod_funcs: list[dict[str, Any]],
     inv_by_addr: dict[str, dict[str, Any]],
@@ -277,6 +327,7 @@ def build_scaffold(
         unit = sym_rec.get("source_unit")
         if unit:
             unit = sanitize_ident(unit, "unit_")
+        module_group = semantic_game_module_override(bucket, module_group, sym_rec.get("name"))
         funcs_by_mod[(bucket, module_group, unit)].append(fn)
 
     files: dict[str, str] = {}
@@ -340,6 +391,25 @@ def build_scaffold(
         dat_lines.append(f"inline constexpr lbpk::GuestAddr DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
     dat_lines.extend(["} // namespace lbpk::globals", ""])
     files["include/lbpk/globals.hpp"] = "\n".join(dat_lines)
+
+    files["include/lbpk/ghidra_bridge.hpp"] = "\n".join([
+        "// C++20 safe pointer/address bridge helpers for Ghidra-decompiled code.",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "#include <cstdint>",
+        "",
+        "namespace lbpk {",
+        "template <typename T>",
+        "[[nodiscard]] inline GuestAddr to_guest_addr(const T* ptr) noexcept {",
+        "    return static_cast<GuestAddr>(reinterpret_cast<std::uintptr_t>(ptr));",
+        "}",
+        "template <typename T>",
+        "[[nodiscard]] inline T* from_guest_addr(GuestAddr addr) noexcept {",
+        "    return reinterpret_cast<T*>(static_cast<std::uintptr_t>(addr));",
+        "}",
+        "} // namespace lbpk",
+        "",
+    ])
 
     files["include/spu/spu_task.hpp"] = "\n".join([
         "// Shared C++20 SPU task context for ported SPU raw jobs and ELF images.",
@@ -528,7 +598,11 @@ def build_scaffold(
         seen_fn_names = seen_fn_names_by_ns[ns_name]
 
         for shard_idx, chunk in enumerate(chunks, start=1):
-            file_stem = f"{base_stem}_{shard_idx:03d}" if multi_shard else base_stem
+            if multi_shard:
+                hub = pick_shard_hub_label(chunk, recovered_symbols, inv_by_addr)
+                file_stem = f"{base_stem}_{hub}_{shard_idx:03d}" if hub else f"{base_stem}_{shard_idx:03d}"
+            else:
+                file_stem = base_stem
             hdr_rel = f"include/{sub}/{file_stem}.hpp"
             hdr_inc = f"{sub}/{file_stem}.hpp"
             src_rel = f"src/{sub}/{file_stem}.cpp"
