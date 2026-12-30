@@ -136,7 +136,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         hdr = res["files"]["include/game/core/UFG_Core.hpp"]
         src = res["files"]["src/game/core/UFG_Core.cpp"]
         self.assertIn("int fn_00010000([[maybe_unused]] int arg0);", hdr)
-        self.assertIn("int fn_00010000([[maybe_unused]] int arg0) {\n    return arg0 + 1;\n}", src)
+        self.assertIn("int fn_00010000(int arg0) {\n    return arg0 + 1;\n}", src)
         self.assertNotIn("ROUND(arg0);\n}", src.split("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")[0])
         self.assertIn("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)", src)
 

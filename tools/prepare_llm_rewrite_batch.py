@@ -8,7 +8,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from export_cpp_module_scaffold import parse_clean_ghidra_signature
+try:
+    from tools.export_cpp_module_scaffold import parse_clean_ghidra_signature
+except ImportError:
+    from export_cpp_module_scaffold import parse_clean_ghidra_signature
 
 STRING_GLOBAL_RE = re.compile(r"\b(?:s_[A-Za-z0-9_]+|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\b")
 FIELD_COMMENT_RE = re.compile(r"/\*\s*(field_[0-9a-fA-Fx]+)\s*\*/")

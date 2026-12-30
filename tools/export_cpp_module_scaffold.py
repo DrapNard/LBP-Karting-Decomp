@@ -208,7 +208,7 @@ UNSAFE_BODY_PAT = re.compile(
 
 ALLOWED_LBPK_PRIMITIVES = {
     "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "f32", "f64",
-    "zext48", "sext48", "concat44", "mem_at",
+    "zext48", "sext48", "concat44", "mem_at", "ptr_cast",
 }
 
 
@@ -262,6 +262,96 @@ def rewrite_ghidra_mem_derefs(body: str) -> str:
             break
         out.append(body[pos:])
         body = "".join(out)
+    # Also rewrite *(T *)var_or_hex (without parentheses around operand)
+    noparen_pat = re.compile(r"\*\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*(0x[0-9a-fA-F]+|[A-Za-z_][A-Za-z0-9_]*)\b(?!\s*(?:\(|::))")
+
+    def _repl_noparen(m: re.Match[str]) -> str:
+        raw_t = " ".join(m.group(1).split())
+        base_t = raw_t.rstrip("* ").strip()
+        if base_t not in ALLOWED_GHIDRA_BASE_TYPES or raw_t == "void":
+            return m.group(0)
+        return f"lbpk::mem_at<{raw_t}>({m.group(2)})"
+
+    body = noparen_pat.sub(_repl_noparen, body)
+    return body
+
+
+def rewrite_ghidra_cpp20_exprs(body: str) -> str:
+    """Deterministically rewrite *(T *)(expr) and (T *)(expr) into C++20 mem_at/ptr_cast."""
+    body = rewrite_ghidra_mem_derefs(body)
+    # Rewrite (T *)0x0 -> static_cast<T *>(nullptr)
+    null_cast_pat = re.compile(r"(?<!\*)\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*0x0+\b")
+
+    def _repl_null(m: re.Match[str]) -> str:
+        raw_t = " ".join(m.group(1).split())
+        base_t = raw_t.rstrip("* ").strip()
+        if base_t not in ALLOWED_GHIDRA_BASE_TYPES:
+            return m.group(0)
+        return f"static_cast<{raw_t} *>(nullptr)"
+
+    body = null_cast_pat.sub(_repl_null, body)
+
+    # Rewrite (T *)(expr) -> lbpk::ptr_cast<T>(expr)
+    cast_paren_pat = re.compile(r"(?<!\*)(?<![A-Za-z0-9_>])\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*\(")
+    for _ in range(4):
+        out: list[str] = []
+        pos = 0
+        changed = False
+        for m in cast_paren_pat.finditer(body):
+            if m.start() < pos:
+                continue
+            raw_t = " ".join(m.group(1).split())
+            base_t = raw_t.rstrip("* ").strip()
+            if base_t not in ALLOWED_GHIDRA_BASE_TYPES or raw_t == "void":
+                continue
+            open_idx = m.end() - 1
+            depth = 0
+            in_str = False
+            esc = False
+            close_idx = -1
+            for i in range(open_idx, len(body)):
+                ch = body[i]
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\" and in_str:
+                    esc = True
+                    continue
+                if ch == '"':
+                    in_str = not in_str
+                    continue
+                if in_str:
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = i
+                        break
+            if close_idx == -1:
+                continue
+            inner = body[open_idx + 1 : close_idx]
+            out.append(body[pos : m.start()])
+            out.append(f"lbpk::ptr_cast<{raw_t}>({inner})")
+            pos = close_idx + 1
+            changed = True
+        if not changed:
+            break
+        out.append(body[pos:])
+        body = "".join(out)
+
+    # Rewrite (T *)var_or_hex -> lbpk::ptr_cast<T>(var_or_hex)
+    cast_var_pat = re.compile(r"(?<!\*)(?<![A-Za-z0-9_>])\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*(0x[0-9a-fA-F]+|[A-Za-z_][A-Za-z0-9_]*)\b(?!\s*(?:\(|::))")
+
+    def _repl_cast_var(m: re.Match[str]) -> str:
+        raw_t = " ".join(m.group(1).split())
+        base_t = raw_t.rstrip("* ").strip()
+        if base_t not in ALLOWED_GHIDRA_BASE_TYPES or raw_t == "void":
+            return m.group(0)
+        return f"lbpk::ptr_cast<{raw_t}>({m.group(2)})"
+
+    body = cast_var_pat.sub(_repl_cast_var, body)
     return body
 
 
@@ -391,6 +481,10 @@ def is_direct_cpp20_body_safe(
         ptr_alt = "|".join(re.escape(p) for p in sorted(set(ptr_vars)))
         if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*(?:{ptr_alt})\b", body):
             return False
+        if re.search(rf"\b(?:{ptr_alt})\s*=\s*(?:[ui]_\d+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*|lbpk::mem_at<[^>*]+>\([^;]+\)|[^;]+\[[^\]]+\]|\*[^;]+)\s*;", body):
+            return False
+    if "*" in ret_type and re.search(r"\breturn\s+(?:[ui]_\d+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*)\s*;", body):
+        return False
     # Reject pointer arithmetic compared to nullptr/NULL/0 (-Werror=address) and inc/dec on non-lvalue
     if re.search(r"[+-]\s*(?:0x)?[0-9a-fA-F]+\s*\)?\s*(?:==|!=)\s*(?:nullptr|NULL|0)\b|\)\s*(?:--|\+\+)|(?:--|\+\+)\s*\(", body):
         return False
@@ -659,6 +753,15 @@ def build_scaffold(
         "[[nodiscard]] inline T& mem_at(Ptr* ptr) noexcept {",
         "    return *reinterpret_cast<T*>(ptr);",
         "}",
+        "template <typename T, typename Addr>",
+        "requires std::is_integral_v<Addr>",
+        "[[nodiscard]] inline T* ptr_cast(Addr addr) noexcept {",
+        "    return reinterpret_cast<T*>(static_cast<std::uintptr_t>(addr));",
+        "}",
+        "template <typename T, typename Ptr>",
+        "[[nodiscard]] inline T* ptr_cast(Ptr* ptr) noexcept {",
+        "    return reinterpret_cast<T*>(ptr);",
+        "}",
         "} // namespace lbpk",
         "[[nodiscard]] inline float SQRT(float x) noexcept { return std::sqrt(x); }",
         "[[nodiscard]] inline double SQRT(double x) noexcept { return std::sqrt(x); }",
@@ -879,14 +982,14 @@ def build_scaffold(
                 dec = (decompiled_by_addr or {}).get(addr)
                 body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
                 if body_text:
-                    body_text = rewrite_ghidra_mem_derefs(body_text)
+                    body_text = rewrite_ghidra_cpp20_exprs(body_text)
                 parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
                 if parsed_sig and body_text:
                     fn_candidates.append((addr, ns_name, fn_name, parsed_sig[0], parsed_sig[1], body_text))
             planned_shards.append((bucket, mod_name, sub, ns_name, file_stem, f"{sub}/{file_stem}", chunk, fn_ident_map))
 
     promoted_sigs: dict[str, tuple[str, str, str, str, int]] = {}
-    for _pass in range(6):
+    for _pass in range(12):
         added = 0
         for addr, ns_name, fn_name, ret_t, params_decl, body_text in fn_candidates:
             key = addr.lower()
@@ -969,9 +1072,18 @@ def build_scaffold(
             body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
             promo = promoted_sigs.get(addr.lower())
             if promo and body_text:
-                body_text = rewrite_ghidra_mem_derefs(body_text)
+                body_text = rewrite_ghidra_cpp20_exprs(body_text)
                 active_cpp20_count += 1
-                src_lines.append(f"{promo[2]} {fn_name}({promo[3]}) {{")
+                clean_params = []
+                body_no_comments = re.sub(r"/\*.*?\*/", " ", body_text, flags=re.DOTALL)
+                body_no_comments = re.sub(r"//[^\n]*", "", body_no_comments)
+                for p_part in [x.strip() for x in promo[3].split(",") if x.strip()]:
+                    p_ident_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)$", p_part)
+                    if p_ident_m and re.search(rf"\b{re.escape(p_ident_m.group(1))}\b", body_no_comments):
+                        clean_params.append(p_part.removeprefix("[[maybe_unused]] "))
+                    else:
+                        clean_params.append(p_part)
+                src_lines.append(f"{promo[2]} {fn_name}({', '.join(clean_params)}) {{")
                 for dl in body_text.splitlines():
                     src_lines.append(f"    {dl}" if dl else "")
                 src_lines.append("}")

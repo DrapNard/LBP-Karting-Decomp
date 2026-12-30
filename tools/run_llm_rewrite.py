@@ -12,6 +12,11 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+try:
+    from tools.verify_llm_equivalence import MINIMAL_PREAMBLE as EQUIV_PREAMBLE, verify_equivalence
+except ImportError:
+    from verify_llm_equivalence import MINIMAL_PREAMBLE as EQUIV_PREAMBLE, verify_equivalence
+
 FENCED_BLOCK_RE = re.compile(
     r"```(?:cpp|c\+\+|cxx|cc|c)?\s*\n(.*?)```",
     re.DOTALL | re.IGNORECASE,
@@ -100,17 +105,26 @@ def validate_cpp20_syntax(
     if not code.strip():
         return False, "empty code block"
 
+    extra_flags: list[str] = []
     if types_hpp is not None and types_hpp.is_file():
-        preamble = f'#include "{types_hpp}"\n'
+        include_dir = types_hpp.parent.parent
+        extra_flags.append(f"-I{include_dir}")
+        preamble = '#include "lbpk/types.hpp"\n'
+        bridge_hpp = include_dir / "lbpk/ghidra_bridge.hpp"
+        if bridge_hpp.is_file():
+            preamble += '#include "lbpk/ghidra_bridge.hpp"\n'
     else:
-        preamble = MINIMAL_LBPK_PREAMBLE
+        preamble = EQUIV_PREAMBLE
+    dats = sorted(set(re.findall(r"\bDAT_([0-9a-fA-F]{8})\b", code)))
+    if dats:
+        preamble += "\n" + "\n".join(f"inline lbpk::u32 DAT_{h.lower()} = 0x{h.lower()}U;" for h in dats) + "\n"
 
     source = f"{preamble}\n{code}\n"
     with tempfile.TemporaryDirectory() as tmpdir:
         src_path = Path(tmpdir) / "rewrite_check.cpp"
         src_path.write_text(source, encoding="utf-8")
         proc = subprocess.run(
-            [gxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", str(src_path)],
+            [gxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", *extra_flags, str(src_path)],
             capture_output=True,
             text=True,
             check=False,
@@ -127,11 +141,13 @@ def run_batch(
     limit: int = 0,
     types_hpp: Path | None = None,
     timeout: int = 120,
+    verify_equiv: bool = True,
 ) -> dict[str, Any]:
-    """Process a list of batch records via Ollama (or dry-run) and validate syntax."""
+    """Process a list of batch records via Ollama (or dry-run) and validate syntax & behavior."""
     selected = records[:limit] if limit > 0 else records
     results: list[dict[str, Any]] = []
     passed = 0
+    equiv_passed = 0
     failed = 0
     errors = 0
 
@@ -155,9 +171,18 @@ def run_batch(
             if ok:
                 passed += 1
                 status = "pass"
+                equiv_res: dict[str, Any] = {}
+                if verify_equiv:
+                    orig_code = rec.get("orig_cpp20") or f"{rec.get('signature', '')} {{\n{rec.get('body', '')}\n}}"
+                    equiv_res = verify_equivalence(orig_code, code)
+                    if equiv_res.get("equivalent"):
+                        equiv_passed += 1
+                    else:
+                        status = "equiv_fail"
             else:
                 failed += 1
                 status = "fail"
+                equiv_res = {}
             results.append({
                 "address": addr,
                 "module": rec.get("module"),
@@ -165,6 +190,9 @@ def run_batch(
                 "status": status,
                 "rewritten_code": code,
                 "diagnostics": diag,
+                "equiv_ok": equiv_res.get("equivalent"),
+                "equiv_vectors": equiv_res.get("vectors_tested", 0),
+                "equiv_error": equiv_res.get("error"),
             })
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             errors += 1
@@ -183,6 +211,7 @@ def run_batch(
         "stats": {
             "total": len(selected),
             "passed": passed,
+            "equiv_passed": equiv_passed,
             "failed": failed,
             "errors": errors,
         },
@@ -200,6 +229,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Write prompt previews without calling Ollama")
     parser.add_argument("--types-hpp", type=Path, default=None, help="Optional path to include/lbpk/types.hpp")
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--no-verify-equivalence", action="store_true", help="Skip differential behavioral verification")
     parser.add_argument("--out", type=Path, default=None, help="Output JSON path")
     args = parser.parse_args()
 
@@ -217,6 +247,7 @@ def main() -> int:
         limit=args.limit,
         types_hpp=types_hpp,
         timeout=args.timeout,
+        verify_equiv=not args.no_verify_equivalence,
     )
 
     out_path = args.out or (root / "build/private/llm_rewrites" / f"{args.batch.stem}.json")
