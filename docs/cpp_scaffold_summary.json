@@ -1,18 +1,18 @@
 {
   "schema": "lbpk.cpp-scaffold-summary.v3",
   "subfolder_count": 31,
-  "header_count": 1026,
-  "source_count": 948,
+  "header_count": 1444,
+  "source_count": 1366,
   "header_only_classes": 71,
-  "decompiled_bodies_injected": 3538,
+  "decompiled_bodies_injected": 35762,
   "cmake_targets": {
-    "lbpk_crt": 30,
+    "lbpk_crt": 79,
     "lbpk_fallback": 11,
-    "lbpk_game": 403,
+    "lbpk_game": 750,
     "lbpk_middleware_bink": 3,
     "lbpk_middleware_havok": 424,
-    "lbpk_middleware_scaleform": 18,
-    "lbpk_middleware_wwise": 6,
+    "lbpk_middleware_scaleform": 27,
+    "lbpk_middleware_wwise": 19,
     "lbpk_sdk": 13,
     "lbpk_spu": 40
   },
@@ -52,7 +52,7 @@
     {
       "path": "game/audio",
       "classes": 0,
-      "functions": 422
+      "functions": 343
     },
     {
       "path": "game/classes",
@@ -62,7 +62,7 @@
     {
       "path": "game/core",
       "classes": 0,
-      "functions": 30781
+      "functions": 31067
     },
     {
       "path": "game/kart",
@@ -82,12 +82,12 @@
     {
       "path": "game/physics",
       "classes": 0,
-      "functions": 83
+      "functions": 74
     },
     {
       "path": "game/platformwrappers",
       "classes": 0,
-      "functions": 57
+      "functions": 58
     },
     {
       "path": "game/render",
@@ -102,12 +102,12 @@
     {
       "path": "game/ui",
       "classes": 0,
-      "functions": 2869
+      "functions": 2669
     },
     {
       "path": "game/video",
       "classes": 0,
-      "functions": 3
+      "functions": 4
     },
     {
       "path": "middleware/bink",

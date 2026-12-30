@@ -4,10 +4,10 @@
     "total_functions": 58872,
     "classified_functions_percent": 100.0,
     "classified_bytes_percent": 100.0,
-    "named_functions": 24902,
-    "named_functions_percent": 42.3,
-    "unique_source_units": 192,
-    "decompiled_bodies_injected": 3538
+    "named_functions": 26033,
+    "named_functions_percent": 44.22,
+    "unique_source_units": 495,
+    "decompiled_bodies_injected": 35762
   },
   "rtti": {
     "classes": 525,
@@ -18,8 +18,8 @@
   },
   "cpp20_scaffold": {
     "subfolders": 31,
-    "headers": 1026,
-    "sources": 948,
+    "headers": 1444,
+    "sources": 1366,
     "cmake_targets": 9,
     "total_stubs": 61247
   }

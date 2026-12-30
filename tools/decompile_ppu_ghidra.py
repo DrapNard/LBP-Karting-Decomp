@@ -89,7 +89,7 @@ def normalize_ghidra_c_code(c_code: str, symbol_map: dict[str, str] | None = Non
         def repl_fun(m: re.Match[str]) -> str:
             addr = f"0x{m.group(1).lower()}"
             return symbol_map.get(addr, m.group(0))
-        out = re.sub(r"\bFUN_([0-9a-fA-F]{8})\b", repl_fun, out)
+        out = re.sub(r"\b(?:_opd_)?FUN_([0-9a-fA-F]{8})\b", repl_fun, out)
     return out
 
 
