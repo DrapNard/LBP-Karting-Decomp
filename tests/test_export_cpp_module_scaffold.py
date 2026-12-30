@@ -8,6 +8,7 @@ from tools.export_cpp_module_scaffold import (
     havok_subsystem_for_class,
     is_direct_cpp20_body_safe,
     parse_clean_ghidra_signature,
+    rewrite_ghidra_mem_derefs,
     topo_sort_classes,
 )
 
@@ -99,6 +100,10 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
             ("int", "[[maybe_unused]] lbpk::u32 arg0, [[maybe_unused]] char * arg1"),
         )
         self.assertEqual(parse_clean_ghidra_signature("char * get_name(void)"), ("const char *", ""))
+        self.assertEqual(
+            rewrite_ghidra_mem_derefs("*(int *)(*(int *)(arg0 + 4) + 8) = 1;"),
+            "lbpk::mem_at<int>(lbpk::mem_at<int>(arg0 + 4) + 8) = 1;",
+        )
         self.assertTrue(is_direct_cpp20_body_safe("int", "return arg0 + 1;", "[[maybe_unused]] int arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return SQRT(arg0);", "[[maybe_unused]] float arg0"))
         self.assertFalse(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))

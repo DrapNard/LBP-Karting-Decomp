@@ -200,16 +200,69 @@ ALLOWED_GHIDRA_BASE_TYPES = {
 UNSAFE_BODY_PAT = re.compile(
     r"(?:\bFUN_[0-9a-fA-F]+\b|\b(?:PTR_|s_|LAB_|switchD_|caseD_|_opd_|[a-z]+Ram[0-9a-fA-F]+)|"
     r"&\s*DAT_[0-9a-fA-F]+\b|\bDAT_[0-9a-fA-F]+\s*\[|"
-    r"\bsyscall\s*\(|\b(?:trapWord|LZCOUNT|TBLr|ROUND|ABS|FLOOR|CEIL|FABS)\b|\bstack0x|\b(?:in_stack_|local_|[a-z]+Stack_|in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
+    r"\bsyscall\s*\(|\b(?:trapWord|LZCOUNT|TBLr|ROUND|ABS|FLOOR|CEIL|FABS|sync|instructionSynchronize|thunk_FUN_[0-9a-fA-F]+|(?:store|load)Vector[A-Za-z0-9_]*|vector[A-Z][A-Za-z0-9_]*)\b|\bstack0x|\._\d+_\d+_|\b(?:in_stack_|local_|[a-z]+Stack_|in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
     r"ZEXT|SEXT|SUB\d|CARRY|SCARRY|SBORROW|CONCAT|POPCOUNT|"
-    r"\bcode\b|\bunkbyte|\bundefined|\*\([^)]+\*\)\(|/\*\s*field_|->|\(void\)|"
+    r"\bcode\b|\bunkbyte|\bundefined|->|\(void\)|"
     r"\b(?:true|false)\s*\+\s*|\breturn\s*;)"
 )
 
 ALLOWED_LBPK_PRIMITIVES = {
     "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "f32", "f64",
-    "zext48", "sext48", "concat44",
+    "zext48", "sext48", "concat44", "mem_at",
 }
+
+
+def rewrite_ghidra_mem_derefs(body: str) -> str:
+    """Deterministically rewrite *(T *)(expr) into C++20-safe lbpk::mem_at<T>(expr)."""
+    pat = re.compile(r"\*\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*\(")
+    for _ in range(6):
+        out: list[str] = []
+        pos = 0
+        changed = False
+        for m in pat.finditer(body):
+            if m.start() < pos:
+                continue
+            raw_t = " ".join(m.group(1).split())
+            base_t = raw_t.rstrip("* ").strip()
+            if base_t not in ALLOWED_GHIDRA_BASE_TYPES or raw_t == "void":
+                continue
+            open_idx = m.end() - 1
+            depth = 0
+            in_str = False
+            esc = False
+            close_idx = -1
+            for i in range(open_idx, len(body)):
+                ch = body[i]
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\" and in_str:
+                    esc = True
+                    continue
+                if ch == '"':
+                    in_str = not in_str
+                    continue
+                if in_str:
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = i
+                        break
+            if close_idx == -1:
+                continue
+            inner = body[open_idx + 1 : close_idx]
+            out.append(body[pos : m.start()])
+            out.append(f"lbpk::mem_at<{raw_t}>({inner})")
+            pos = close_idx + 1
+            changed = True
+        if not changed:
+            break
+        out.append(body[pos:])
+        body = "".join(out)
+    return body
 
 
 def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
@@ -330,11 +383,20 @@ def is_direct_cpp20_body_safe(
         body,
     ):
         return False
-    ptr_params = re.findall(r"\*\s*([A-Za-z_][A-Za-z0-9_]*)\b", params_decl)
-    if ptr_params:
-        ptr_alt = "|".join(re.escape(p) for p in ptr_params)
-        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+)\s*=\s*(?:{ptr_alt})\b", body):
+    ptr_vars = re.findall(
+        r"\b(?:int|short|char|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
+        params_decl + "\n" + body,
+    )
+    if ptr_vars:
+        ptr_alt = "|".join(re.escape(p) for p in sorted(set(ptr_vars)))
+        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*(?:{ptr_alt})\b", body):
             return False
+    # Reject pointer arithmetic compared to nullptr/NULL/0 (-Werror=address) and inc/dec on non-lvalue
+    if re.search(r"[+-]\s*(?:0x)?[0-9a-fA-F]+\s*\)?\s*(?:==|!=)\s*(?:nullptr|NULL|0)\b|\)\s*(?:--|\+\+)|(?:--|\+\+)\s*\(", body):
+        return False
+    # Reject bitwise & on float expressions
+    if re.search(r"\bf_\d+\s*(?<!&)&(?!&)|(?<!&)&(?!&)\s*f_\d+|lbpk::mem_at<\s*float\s*>[^;]*(?<!&)&(?!&)", body):
+        return False
     # Reject DAT_ signed/unsigned comparisons (-Werror=sign-compare)
     if "DAT_" in body and re.search(r"(?:==|!=|<=|>=|<|>)", body) and (
         re.search(r"\bint\b", params_decl + " " + body)
@@ -347,16 +409,16 @@ def is_direct_cpp20_body_safe(
     # Reject char* assigned string literals (-Werror=write-strings)
     if '"' in body and re.search(r"\bchar\s*\*", params_decl + " " + body):
         return False
-    # Reject unparenthesized +/- or shifts mixed with bitwise ops (-Werror=parentheses)
-    if re.search(
-        r"(?:[+-]\s*(?:\([^;()]+\)\s*)?[^;()]+(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
-        r"(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))\s*(?:\([^;()]+\)\s*)?[^;()]+[+-]|"
-        r"(?:<<|>>)[^;()]*(?:(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
-        r"(?:(?<!&)&(?!&)|(?<!\|)\|(?!\|))[^;()]*(?:<<|>>)|"
-        r"(?<!&)&(?!&)[^;()]*(?<!\|)\|(?!\|))",
-        body,
-    ):
-        return False
+    # Reject unparenthesized +/-, comparisons, or shifts mixed with bitwise ops (-Werror=parentheses)
+    for stmt in body.split(";"):
+        has_shift = bool(re.search(r"<<|>>", stmt))
+        has_bit = bool(re.search(r"(?<!&)&(?!&)|(?<!\|)\|(?!\|)|\^", stmt))
+        has_arith = bool(re.search(r"(?<![<>+-])[+-](?![>+-])", stmt))
+        has_cmp = bool(re.search(r"==|!=|<=|>=|<|>", stmt))
+        if (has_shift and (has_arith or has_bit)) or (has_bit and (has_arith or has_cmp)):
+            return False
+        if re.search(r"(?<!&)&(?!&)[^;]*(?<!\|)\|(?!\|)|(?<!\|)\|(?!\|)[^;]*(?<!&)&(?!&)", stmt):
+            return False
     # Reject goto or labels or asm
     if re.search(r"\b(?:goto|asm|__asm__|halt_baddata|swi)\b", body):
         return False
@@ -577,6 +639,7 @@ def build_scaffold(
         '#include "lbpk/types.hpp"',
         "#include <cmath>",
         "#include <cstdint>",
+        "#include <type_traits>",
         "",
         "namespace lbpk {",
         "template <typename T>",
@@ -586,6 +649,15 @@ def build_scaffold(
         "template <typename T>",
         "[[nodiscard]] inline T* from_guest_addr(GuestAddr addr) noexcept {",
         "    return reinterpret_cast<T*>(static_cast<std::uintptr_t>(addr));",
+        "}",
+        "template <typename T, typename Addr>",
+        "requires std::is_integral_v<Addr>",
+        "[[nodiscard]] inline T& mem_at(Addr addr) noexcept {",
+        "    return *reinterpret_cast<T*>(static_cast<std::uintptr_t>(addr));",
+        "}",
+        "template <typename T, typename Ptr>",
+        "[[nodiscard]] inline T& mem_at(Ptr* ptr) noexcept {",
+        "    return *reinterpret_cast<T*>(ptr);",
         "}",
         "} // namespace lbpk",
         "[[nodiscard]] inline float SQRT(float x) noexcept { return std::sqrt(x); }",
@@ -806,6 +878,8 @@ def build_scaffold(
                 fn_ident_map[addr] = fn_name
                 dec = (decompiled_by_addr or {}).get(addr)
                 body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
+                if body_text:
+                    body_text = rewrite_ghidra_mem_derefs(body_text)
                 parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
                 if parsed_sig and body_text:
                     fn_candidates.append((addr, ns_name, fn_name, parsed_sig[0], parsed_sig[1], body_text))
@@ -895,6 +969,7 @@ def build_scaffold(
             body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
             promo = promoted_sigs.get(addr.lower())
             if promo and body_text:
+                body_text = rewrite_ghidra_mem_derefs(body_text)
                 active_cpp20_count += 1
                 src_lines.append(f"{promo[2]} {fn_name}({promo[3]}) {{")
                 for dl in body_text.splitlines():
