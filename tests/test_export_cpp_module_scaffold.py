@@ -8,6 +8,7 @@ from tools.export_cpp_module_scaffold import (
     havok_subsystem_for_class,
     is_direct_cpp20_body_safe,
     parse_clean_ghidra_signature,
+    rewrite_ghidra_cpp20_exprs,
     rewrite_ghidra_mem_derefs,
     synthesize_struct_for_body,
     topo_sort_classes,
@@ -115,6 +116,19 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         self.assertEqual(synth[0], "[[maybe_unused]] AutoObj_00066cfc *self")
         self.assertEqual(synth[1], "return self->field_10 - self->field_14;")
         self.assertEqual(synth[2], [(0x10, "int", "field_10"), (0x14, "int", "field_14")])
+        self.assertEqual(
+            rewrite_ghidra_cpp20_exprs("return (double)f_1 + SQRT(f_2);"),
+            "return static_cast<double>(f_1) + std::sqrt(f_2);",
+        )
+        synth_arr = synthesize_struct_for_body(
+            "0x0001D4E8",
+            "[[maybe_unused]] lbpk::u32 *arg0",
+            "*arg0 = 5;\narg0[1] = 0;",
+        )
+        self.assertIsNotNone(synth_arr)
+        assert synth_arr is not None
+        self.assertEqual(synth_arr[0], "[[maybe_unused]] AutoObj_0001d4e8 *arg0")
+        self.assertEqual(synth_arr[1], "arg0->field_0 = 5;\narg0->field_4 = 0;")
         self.assertTrue(is_direct_cpp20_body_safe("int", "return arg0 + 1;", "[[maybe_unused]] int arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return SQRT(arg0);", "[[maybe_unused]] float arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))

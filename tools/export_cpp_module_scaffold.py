@@ -352,6 +352,21 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
         return f"lbpk::ptr_cast<{raw_t}>({m.group(2)})"
 
     body = cast_var_pat.sub(_repl_cast_var, body)
+    # Rewrite C-style scalar casts (double)x -> static_cast<T>(x) (skipping ::, (, [)
+    scalar_pat = re.compile(
+        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\)\s*"
+        r"(0x[0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?[fFuUlL]*|[A-Za-z_][A-Za-z0-9_]*(?:->[A-Za-z_][A-Za-z0-9_]*)?)\b(?!\s*(?:\(|::|\[))"
+    )
+    body = scalar_pat.sub(r"static_cast<\1>(\2)", body)
+    # Rewrite uppercase Ghidra math intrinsics to native C++20 <cmath>
+    for g_name, std_name in (
+        ("SQRT", "std::sqrt"),
+        ("ROUND", "std::round"),
+        ("FLOOR", "std::floor"),
+        ("CEIL", "std::ceil"),
+        ("FABS", "std::fabs"),
+    ):
+        body = re.sub(rf"\b{g_name}\s*\(", f"{std_name}(", body)
     # Zero-initialize uninitialized local declarations (e.g. local_38, uStack_10, i_1)
     body = re.sub(
         r"^([ \t]*(?:int|short|char|long|float|double|bool|lbpk::[usf](?:8|16|32|64))(?:\s*\*+)?\s*[A-Za-z_][A-Za-z0-9_]*);$",
@@ -367,32 +382,58 @@ def synthesize_struct_for_body(
     params_decl: str,
     body: str,
 ) -> tuple[str, str, list[tuple[int, str, str]]] | None:
-    """Upgrade `int self/arg0` + `lbpk::mem_at<T>(self + off)` to `AutoObj_<addr>*` + `self->field_xx`.
+    """Upgrade `int self/arg0` or `T* arg0` + mem_at/array indexing to `AutoObj_<addr>*` + `->field_xx`.
 
     Returns (new_params_decl, new_body, sorted_fields[(offset, c_type, field_name)]) or None.
     """
-    if not params_decl or "lbpk::mem_at<" not in body:
+    if not params_decl:
         return None
     parts = [p.strip() for p in params_decl.split(",")]
-    m_first = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(?:int|lbpk::u32)\s+(self|arg0)$", parts[0])
-    if not m_first:
+    m_int = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(?:int|lbpk::u32)\s+(self|arg0)$", parts[0])
+    m_ptr = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(int|lbpk::u32|lbpk::s32|float)\s*\*\s*(self|arg0)$", parts[0])
+    if not m_int and not m_ptr:
         return None
-    base_param = m_first.group(1)
+    if m_int:
+        base_param = m_int.group(1)
+        elem_type: str | None = None
+        if "lbpk::mem_at<" not in body:
+            return None
+    else:
+        assert m_ptr is not None
+        elem_type = m_ptr.group(1)
+        base_param = m_ptr.group(2)
+
+    fields_by_off: dict[int, tuple[str, str]] = {}
+
+    def _add_field(off: int, ftype: str) -> bool:
+        fname = f"field_{off:x}"
+        prev = fields_by_off.get(off)
+        if prev and prev[0] != ftype:
+            return False
+        fields_by_off[off] = (ftype, fname)
+        return True
 
     mem_pat = re.compile(
         rf"\blbpk::mem_at<\s*([A-Za-z0-9_:\s\*]+?)\s*>\(\s*{re.escape(base_param)}"
         rf"(?:\s*\+\s*(0x[0-9a-fA-F]+|[0-9]+))?\s*\)"
     )
-    fields_by_off: dict[int, tuple[str, str]] = {}
     for m in mem_pat.finditer(body):
         ftype = " ".join(m.group(1).split())
         off_str = m.group(2)
         off = int(off_str, 16) if (off_str and off_str.startswith("0x")) else (int(off_str) if off_str else 0)
-        fname = f"field_{off:x}"
-        prev = fields_by_off.get(off)
-        if prev and prev[0] != ftype:
+        if not _add_field(off, ftype):
             return None
-        fields_by_off[off] = (ftype, fname)
+
+    deref_pat = re.compile(rf"((?:^|[(=+\-*/!,;?:<>|&^{{])\s*)\*\s*{re.escape(base_param)}\b(?!\s*\[)")
+    idx_pat = re.compile(rf"\b{re.escape(base_param)}\s*\[\s*(0x[0-9a-fA-F]+|[0-9]+)\s*\]")
+    if elem_type is not None:
+        if deref_pat.search(body) and not _add_field(0, elem_type):
+            return None
+        for m in idx_pat.finditer(body):
+            idx_s = m.group(1)
+            idx_v = int(idx_s, 16) if idx_s.startswith("0x") else int(idx_s)
+            if not _add_field(idx_v * 4, elem_type):
+                return None
 
     if not fields_by_off:
         return None
@@ -403,6 +444,12 @@ def synthesize_struct_for_body(
         return f"{base_param}->{fields_by_off[off][1]}"
 
     new_body = mem_pat.sub(_repl_mem, body)
+    if elem_type is not None:
+        new_body = deref_pat.sub(rf"\1{base_param}->field_0", new_body)
+        new_body = idx_pat.sub(
+            lambda m: f"{base_param}->{fields_by_off[(int(m.group(1), 16) if m.group(1).startswith('0x') else int(m.group(1))) * 4][1]}",
+            new_body,
+        )
     new_body = re.sub(rf"\b{re.escape(base_param)}\s*(==|!=)\s*0\b", rf"{base_param} \1 nullptr", new_body)
 
     body_nc = re.sub(r"/\*.*?\*/", " ", new_body, flags=re.DOTALL)
@@ -533,7 +580,7 @@ def is_direct_cpp20_body_safe(
     if re.search(r"\(\s*(?:int|lbpk::[us]32|long)\s*\)\s*[A-Za-z_]+\*", body):
         return False
     if ("*" in params_decl or "*" in body) and re.search(
-        r"\(\s*(?:int|short|char|long|unsigned(?:\s+int)?|lbpk::[us](?:8|16|32))\s*\)",
+        r"(?:\(\s*|static_cast<\s*)(?:int|short|char|long|unsigned(?:\s+int)?|lbpk::[us](?:8|16|32))(?:\s*\)|\s*>)",
         body,
     ):
         return False
@@ -1207,6 +1254,14 @@ def build_scaffold(
             promo = promoted_sigs.get(addr.lower())
             if promo and body_text:
                 body_text = body_by_addr[addr.lower()]
+                ptr_vars = re.findall(
+                    r"\b(?:void|bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64)|AutoObj_[0-9a-fA-F]+)\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
+                    promo[3] + "\n" + body_text,
+                )
+                if ptr_vars:
+                    p_alt = "|".join(re.escape(p) for p in sorted(set(ptr_vars)))
+                    body_text = re.sub(rf"(?<![*\w.])\b({p_alt})\s*(==|!=)\s*0\b(?!\.)", r"\1 \2 nullptr", body_text)
+                    body_text = re.sub(rf"(?<![\w.])0\s*(==|!=)\s*({p_alt})\b(?!->|\[)", r"nullptr \1 \2", body_text)
                 active_cpp20_count += 1
                 clean_params = []
                 body_no_comments = re.sub(r"/\*.*?\*/", " ", body_text, flags=re.DOTALL)
