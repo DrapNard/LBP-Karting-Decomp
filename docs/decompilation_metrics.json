@@ -8,7 +8,7 @@
     "named_functions_percent": 44.22,
     "unique_source_units": 495,
     "decompiled_bodies_injected": 35762,
-    "active_cpp20_bodies": 671
+    "active_cpp20_bodies": 1318
   },
   "rtti": {
     "classes": 525,
@@ -19,7 +19,7 @@
   },
   "cpp20_scaffold": {
     "subfolders": 31,
-    "headers": 1444,
+    "headers": 1445,
     "sources": 1366,
     "cmake_targets": 9,
     "total_stubs": 61247

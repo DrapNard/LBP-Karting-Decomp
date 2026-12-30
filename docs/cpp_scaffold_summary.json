@@ -1,11 +1,11 @@
 {
   "schema": "lbpk.cpp-scaffold-summary.v3",
   "subfolder_count": 31,
-  "header_count": 1444,
+  "header_count": 1445,
   "source_count": 1366,
   "header_only_classes": 71,
   "decompiled_bodies_injected": 35762,
-  "active_cpp20_bodies": 671,
+  "active_cpp20_bodies": 1318,
   "cmake_targets": {
     "lbpk_crt": 79,
     "lbpk_fallback": 11,

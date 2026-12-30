@@ -198,12 +198,18 @@ ALLOWED_GHIDRA_BASE_TYPES = {
 }
 
 UNSAFE_BODY_PAT = re.compile(
-    r"(?:\bFUN_[0-9a-fA-F]+\b|\bDAT_[0-9a-fA-F]+\b|\b(?:PTR_|s_|LAB_|switchD_|caseD_|_opd_|[a-z]+Ram[0-9a-fA-F]+)|"
-    r"\bsyscall\s*\(|\b(?:SQRT|ROUND|ABS|FLOOR|CEIL|FABS)\b|\b(?:in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
-    r"lbpk::|ZEXT|SEXT|SUB\d|CARRY|SCARRY|SBORROW|CONCAT|POPCOUNT|"
+    r"(?:\bFUN_[0-9a-fA-F]+\b|\b(?:PTR_|s_|LAB_|switchD_|caseD_|_opd_|[a-z]+Ram[0-9a-fA-F]+)|"
+    r"&\s*DAT_[0-9a-fA-F]+\b|\bDAT_[0-9a-fA-F]+\s*\[|"
+    r"\bsyscall\s*\(|\b(?:trapWord|LZCOUNT|TBLr|ROUND|ABS|FLOOR|CEIL|FABS)\b|\bstack0x|\b(?:in_stack_|local_|[a-z]+Stack_|in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
+    r"ZEXT|SEXT|SUB\d|CARRY|SCARRY|SBORROW|CONCAT|POPCOUNT|"
     r"\bcode\b|\bunkbyte|\bundefined|\*\([^)]+\*\)\(|/\*\s*field_|->|\(void\)|"
     r"\b(?:true|false)\s*\+\s*|\breturn\s*;)"
 )
+
+ALLOWED_LBPK_PRIMITIVES = {
+    "u8", "u16", "u32", "u64", "s8", "s16", "s32", "s64", "f32", "f64",
+    "zext48", "sext48", "concat44",
+}
 
 
 def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
@@ -237,10 +243,82 @@ def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
     return ret_raw, ", ".join(clean_params)
 
 
-def is_direct_cpp20_body_safe(ret_type: str, body: str, params_decl: str = "") -> bool:
+def _count_call_args_at(body: str, open_paren_idx: int) -> int | None:
+    """Count top-level comma-separated arguments starting at '('; returns None if unbalanced."""
+    depth = 0
+    in_str = False
+    escape = False
+    has_tokens = False
+    commas = 0
+    for ch in body[open_paren_idx:]:
+        if escape:
+            escape = False
+            continue
+        if ch == "\\" and in_str:
+            escape = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            has_tokens = True
+            continue
+        if in_str:
+            continue
+        if ch == "(":
+            depth += 1
+            if depth > 1:
+                has_tokens = True
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return (commas + 1) if has_tokens else 0
+            has_tokens = True
+        elif ch == "," and depth == 1:
+            commas += 1
+        elif depth >= 1 and not ch.isspace():
+            has_tokens = True
+    return None
+
+
+def is_direct_cpp20_body_safe(
+    ret_type: str,
+    body: str,
+    params_decl: str = "",
+    promoted_sigs: dict[str, tuple[str, str, str, str, int]] | None = None,
+) -> bool:
     """Conservative check that a self-contained Ghidra body compiles under -Wall -Wextra -Werror."""
     if not body or UNSAFE_BODY_PAT.search(body):
         return False
+    # Validate all lbpk:: references (allow primitives/intrinsics and promoted fn_ calls only)
+    for m in re.finditer(r"\blbpk::([A-Za-z0-9_:]+)", body):
+        tail = m.group(1)
+        if tail in ALLOWED_LBPK_PRIMITIVES:
+            continue
+        cm = re.match(r"^([a-z0-9_]+::[a-z0-9_]+)::(fn_([0-9a-fA-F]{8}))$", tail)
+        if not cm or promoted_sigs is None:
+            return False
+        call_ns = f"lbpk::{cm.group(1)}"
+        call_fn = cm.group(2)
+        callee_key = f"0x{cm.group(3).lower()}"
+        info = promoted_sigs.get(callee_key)
+        if not info or info[0] != call_ns or info[1] != call_fn:
+            return False
+        # Verify call parentheses & exact arity
+        after = body[m.end():]
+        ws_m = re.match(r"\s*\(", after)
+        if not ws_m:
+            return False
+        n_args = _count_call_args_at(body, m.end() + ws_m.end() - 1)
+        if n_args is None or n_args != info[4]:
+            return False
+        # Do not use void callee in an assignment/return/subexpression
+        if info[2] == "void":
+            line_start = body.rfind("\n", 0, m.start()) + 1
+            prefix = body[line_start:m.start()].strip()
+            if prefix and not prefix.endswith(("{", "}", ";")):
+                return False
+        # Avoid pointer type / int-to-pointer mismatches on callee calls
+        if "*" in info[3]:
+            return False
     # Reject raw integer-to-pointer casts like (int *)0x1234 or (float *)i_1
     if re.search(r"\([A-Za-z0-9_:\s]+\*\)", body):
         return False
@@ -255,15 +333,24 @@ def is_direct_cpp20_body_safe(ret_type: str, body: str, params_decl: str = "") -
     ptr_params = re.findall(r"\*\s*([A-Za-z_][A-Za-z0-9_]*)\b", params_decl)
     if ptr_params:
         ptr_alt = "|".join(re.escape(p) for p in ptr_params)
-        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\])\s*=\s*(?:{ptr_alt})\b", body):
+        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+)\s*=\s*(?:{ptr_alt})\b", body):
             return False
+    # Reject DAT_ signed/unsigned comparisons (-Werror=sign-compare)
+    if "DAT_" in body and re.search(r"(?:==|!=|<=|>=|<|>)", body) and (
+        re.search(r"\bint\b", params_decl + " " + body)
+        or re.search(r"(?:==|!=|<=|>=|<|>)\s*-\s*(?:0x)?[0-9a-fA-F]+", body)
+    ):
+        return False
+    # Reject string literals assigned/passed to non-const-char* (-Werror=write-strings / const char* -> u32)
+    if '"' in body and ret_type != "const char *":
+        return False
     # Reject char* assigned string literals (-Werror=write-strings)
     if '"' in body and re.search(r"\bchar\s*\*", params_decl + " " + body):
         return False
     # Reject unparenthesized +/- or shifts mixed with bitwise ops (-Werror=parentheses)
     if re.search(
-        r"(?:[+-]\s*[^;()]+(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
-        r"(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))[^;()]+[+-]|"
+        r"(?:[+-]\s*(?:\([^;()]+\)\s*)?[^;()]+(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
+        r"(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))\s*(?:\([^;()]+\)\s*)?[^;()]+[+-]|"
         r"(?:<<|>>)[^;()]*(?:(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
         r"(?:(?<!&)&(?!&)|(?<!\|)\|(?!\|))[^;()]*(?:<<|>>)|"
         r"(?<!&)&(?!&)[^;()]*(?<!\|)\|(?!\|))",
@@ -480,7 +567,7 @@ def build_scaffold(
         "namespace lbpk::globals {",
     ]
     for hex_addr in sorted(dat_globals):
-        dat_lines.append(f"inline constexpr lbpk::GuestAddr DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
+        dat_lines.append(f"inline lbpk::u32 DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
     dat_lines.extend(["} // namespace lbpk::globals", ""])
     files["include/lbpk/globals.hpp"] = "\n".join(dat_lines)
 
@@ -488,6 +575,7 @@ def build_scaffold(
         "// C++20 safe pointer/address bridge helpers for Ghidra-decompiled code.",
         "#pragma once",
         '#include "lbpk/types.hpp"',
+        "#include <cmath>",
         "#include <cstdint>",
         "",
         "namespace lbpk {",
@@ -500,6 +588,10 @@ def build_scaffold(
         "    return reinterpret_cast<T*>(static_cast<std::uintptr_t>(addr));",
         "}",
         "} // namespace lbpk",
+        "[[nodiscard]] inline float SQRT(float x) noexcept { return std::sqrt(x); }",
+        "[[nodiscard]] inline double SQRT(double x) noexcept { return std::sqrt(x); }",
+        "template <typename T>",
+        "[[nodiscard]] inline double SQRT(T x) noexcept { return std::sqrt(static_cast<double>(x)); }",
         "",
     ])
 
@@ -673,10 +765,12 @@ def build_scaffold(
         files[info["src_rel"]] = "\n".join(src_lines)
         cmake_targets[cmake_target_for_src(info["src_rel"])].append(info["src_rel"])
 
-    # 2. Emit naturally-split & sharded module .hpp + .cpp files
+    # 2. Plan module chunks & compute fixed-point direct-C++20 promotion set
     symbol_index_rows: list[tuple[str, str, str, str]] = []  # (addr, sym_name, module, src_rel)
     used_mod_stems: set[str] = set()
     seen_fn_names_by_ns: dict[str, set[str]] = defaultdict(set)
+    planned_shards: list[tuple[str, str, str, str, str, str, list[dict[str, Any]], dict[str, str]]] = []
+    fn_candidates: list[tuple[str, str, str, str, str, str]] = []  # (addr, ns_name, fn_name, ret_t, params_decl, body_text)
 
     for (bucket, mod_name, unit_name), mod_funcs in sorted(funcs_by_mod.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or "")):
         sub, ns_name = module_subdir_and_ns(bucket, mod_name)
@@ -685,7 +779,6 @@ def build_scaffold(
             base_stem = f"{mod_name}_{base_stem}"
         used_mod_stems.add(f"{sub}/{base_stem}".lower())
 
-        total = len(mod_funcs)
         chunks = cluster_functions_by_callgraph(mod_funcs, inv_by_addr, max_funcs_per_file)
         multi_shard = len(chunks) > 1
         seen_fn_names = seen_fn_names_by_ns[ns_name]
@@ -696,17 +789,6 @@ def build_scaffold(
                 file_stem = f"{base_stem}_{hub}_{shard_idx:03d}" if hub else f"{base_stem}_{shard_idx:03d}"
             else:
                 file_stem = base_stem
-            hdr_rel = f"include/{sub}/{file_stem}.hpp"
-            hdr_inc = f"{sub}/{file_stem}.hpp"
-            src_rel = f"src/{sub}/{file_stem}.cpp"
-
-            hdr_lines = [
-                f"// Module: {sub}/{file_stem} ({len(chunk)} functions)",
-                "#pragma once",
-                '#include "lbpk/types.hpp"',
-                "",
-                f"namespace {ns_name} {{",
-            ]
             fn_ident_map: dict[str, str] = {}
             for fn in chunk:
                 addr = fn["address"]
@@ -722,73 +804,122 @@ def build_scaffold(
                     fn_name = f"{base_fn_name}_{addr[2:].lower()}"
                 seen_fn_names.add(fn_name)
                 fn_ident_map[addr] = fn_name
-                if sym_rec.get("name"):
-                    symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
                 dec = (decompiled_by_addr or {}).get(addr)
                 body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
                 parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
-                direct_ready = bool(
-                    parsed_sig
-                    and body_text
-                    and is_direct_cpp20_body_safe(parsed_sig[0], body_text, parsed_sig[1])
-                )
-                if direct_ready and parsed_sig is not None:
-                    ret_t, params_decl = parsed_sig
-                    hdr_lines.append(f"{ret_t} {fn_name}({params_decl}); // {addr} ({fn.get('range_bytes', 0)} B)")
-                else:
-                    hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
-            hdr_lines.append(f"}} // namespace {ns_name}")
-            hdr_lines.append("")
-            files[hdr_rel] = "\n".join(hdr_lines)
+                if parsed_sig and body_text:
+                    fn_candidates.append((addr, ns_name, fn_name, parsed_sig[0], parsed_sig[1], body_text))
+            planned_shards.append((bucket, mod_name, sub, ns_name, file_stem, f"{sub}/{file_stem}", chunk, fn_ident_map))
 
-            src_lines = [
-                f'#include "{hdr_inc}"',
-                "",
-                f"namespace {ns_name} {{",
-                "",
-            ]
-            for fn in chunk:
-                addr = fn["address"]
-                fn_name = fn_ident_map[addr]
-                inv_entry = inv_by_addr.get(addr, {})
-                callers = inv_entry.get("callers") or []
-                callees = inv_entry.get("callees") or []
-                ev = "; ".join(fn.get("evidence") or [])
-                src_lines.append(f"// address: {addr} | size: {fn.get('range_bytes', 0)} B | confidence: {fn.get('confidence')}")
-                if ev:
-                    src_lines.append(f"// evidence: {ev}")
-                if callers or callees:
-                    src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
-                dec = (decompiled_by_addr or {}).get(addr)
-                body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
-                parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
-                if parsed_sig and body_text and is_direct_cpp20_body_safe(parsed_sig[0], body_text, parsed_sig[1]):
-                    ret_t, params_decl = parsed_sig
-                    active_cpp20_count += 1
-                    src_lines.append(f"{ret_t} {fn_name}({params_decl}) {{")
+    promoted_sigs: dict[str, tuple[str, str, str, str, int]] = {}
+    for _pass in range(6):
+        added = 0
+        for addr, ns_name, fn_name, ret_t, params_decl, body_text in fn_candidates:
+            key = addr.lower()
+            if key in promoted_sigs:
+                continue
+            if is_direct_cpp20_body_safe(ret_t, body_text, params_decl, promoted_sigs=promoted_sigs):
+                param_count = 0 if not params_decl else len(params_decl.split(","))
+                promoted_sigs[key] = (ns_name, fn_name, ret_t, params_decl, param_count)
+                added += 1
+        if added == 0:
+            break
+
+    fwd_by_ns: dict[str, list[str]] = defaultdict(list)
+    for _key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(promoted_sigs.items()):
+        fwd_by_ns[ns_name].append(f"{ret_t} {fn_name}({params_decl});")
+    fwd_lines = [
+        "// Forward declarations for all active C++20 promoted functions.",
+        "#pragma once",
+        '#include "lbpk/types.hpp"',
+        "",
+    ]
+    for ns_name, decls in sorted(fwd_by_ns.items()):
+        fwd_lines.append(f"namespace {ns_name} {{")
+        fwd_lines.extend(decls)
+        fwd_lines.append(f"}} // namespace {ns_name}")
+        fwd_lines.append("")
+    files["include/lbpk/forward_decls.hpp"] = "\n".join(fwd_lines)
+
+    for bucket, mod_name, sub, ns_name, file_stem, _stem_key, chunk, fn_ident_map in planned_shards:
+        hdr_rel = f"include/{sub}/{file_stem}.hpp"
+        hdr_inc = f"{sub}/{file_stem}.hpp"
+        src_rel = f"src/{sub}/{file_stem}.cpp"
+
+        hdr_lines = [
+            f"// Module: {sub}/{file_stem} ({len(chunk)} functions)",
+            "#pragma once",
+            '#include "lbpk/types.hpp"',
+            "",
+            f"namespace {ns_name} {{",
+        ]
+        for fn in chunk:
+            addr = fn["address"]
+            fn_name = fn_ident_map[addr]
+            sym_rec = (recovered_symbols or {}).get(addr, {})
+            if sym_rec.get("name"):
+                symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
+            promo = promoted_sigs.get(addr.lower())
+            if promo:
+                hdr_lines.append(f"{promo[2]} {fn_name}({promo[3]}); // {addr} ({fn.get('range_bytes', 0)} B)")
+            else:
+                hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
+        hdr_lines.append(f"}} // namespace {ns_name}")
+        hdr_lines.append("")
+        files[hdr_rel] = "\n".join(hdr_lines)
+
+        src_lines = [
+            f'#include "{hdr_inc}"',
+            '#include "lbpk/ghidra_bridge.hpp"',
+            '#include "lbpk/globals.hpp"',
+            '#include "lbpk/forward_decls.hpp"',
+            "",
+            "using namespace lbpk::globals;",
+            "",
+            f"namespace {ns_name} {{",
+            "",
+        ]
+        for fn in chunk:
+            addr = fn["address"]
+            fn_name = fn_ident_map[addr]
+            inv_entry = inv_by_addr.get(addr, {})
+            callers = inv_entry.get("callers") or []
+            callees = inv_entry.get("callees") or []
+            ev = "; ".join(fn.get("evidence") or [])
+            src_lines.append(f"// address: {addr} | size: {fn.get('range_bytes', 0)} B | confidence: {fn.get('confidence')}")
+            if ev:
+                src_lines.append(f"// evidence: {ev}")
+            if callers or callees:
+                src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
+            dec = (decompiled_by_addr or {}).get(addr)
+            body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
+            promo = promoted_sigs.get(addr.lower())
+            if promo and body_text:
+                active_cpp20_count += 1
+                src_lines.append(f"{promo[2]} {fn_name}({promo[3]}) {{")
+                for dl in body_text.splitlines():
+                    src_lines.append(f"    {dl}" if dl else "")
+                src_lines.append("}")
+            else:
+                src_lines.append(f"void {fn_name}() {{")
+                if body_text:
+                    if dec.get("normalized_signature"):
+                        src_lines.append(f"    // ghidra_sig: {dec['normalized_signature']}")
+                    src_lines.append("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")
                     for dl in body_text.splitlines():
                         src_lines.append(f"    {dl}" if dl else "")
-                    src_lines.append("}")
+                    src_lines.append("#else")
+                    src_lines.append("    // TODO: port Ghidra draft above to native C++20")
+                    src_lines.append("#endif")
                 else:
-                    src_lines.append(f"void {fn_name}() {{")
-                    if body_text:
-                        if dec.get("normalized_signature"):
-                            src_lines.append(f"    // ghidra_sig: {dec['normalized_signature']}")
-                        src_lines.append("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")
-                        for dl in body_text.splitlines():
-                            src_lines.append(f"    {dl}" if dl else "")
-                        src_lines.append("#else")
-                        src_lines.append("    // TODO: port Ghidra draft above to native C++20")
-                        src_lines.append("#endif")
-                    else:
-                        src_lines.append("    // TODO: decompile function body")
-                    src_lines.append("}")
-                src_lines.append("")
-            src_lines.append(f"}} // namespace {ns_name}")
+                    src_lines.append("    // TODO: decompile function body")
+                src_lines.append("}")
             src_lines.append("")
-            files[src_rel] = "\n".join(src_lines)
-            cmake_targets[cmake_target_for_src(src_rel)].append(src_rel)
-            subdir_counts[sub]["functions"] += len(chunk)
+        src_lines.append(f"}} // namespace {ns_name}")
+        src_lines.append("")
+        files[src_rel] = "\n".join(src_lines)
+        cmake_targets[cmake_target_for_src(src_rel)].append(src_rel)
+        subdir_counts[sub]["functions"] += len(chunk)
 
     # 3. Emit SPU task stubs sharing include/spu/spu_task.hpp
     spu_programs = (inventory or {}).get("spu_programs", [])

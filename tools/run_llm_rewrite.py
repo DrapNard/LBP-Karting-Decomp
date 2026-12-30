@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Run a local Ollama LLM rewrite batch and validate C++20 syntax with g++."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+FENCED_BLOCK_RE = re.compile(
+    r"```(?:cpp|c\+\+|cxx|cc|c)?\s*\n(.*?)```",
+    re.DOTALL | re.IGNORECASE,
+)
+
+MINIMAL_LBPK_PREAMBLE = """\
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <type_traits>
+
+namespace lbpk {
+using u8 = std::uint8_t;
+using u16 = std::uint16_t;
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+using s8 = std::int8_t;
+using s16 = std::int16_t;
+using s32 = std::int32_t;
+using s64 = std::int64_t;
+using f32 = float;
+using f64 = double;
+using byte = std::byte;
+using GuestAddr = std::uint32_t;
+using ByteSpan = std::span<std::byte>;
+using ConstByteSpan = std::span<const std::byte>;
+} // namespace lbpk
+"""
+
+
+def extract_cpp_code_block(response_text: str) -> str:
+    """Extract the first C++ fenced code block from an LLM response, or strip prose."""
+    if not response_text:
+        return ""
+    match = FENCED_BLOCK_RE.search(response_text)
+    if match:
+        return match.group(1).strip()
+    return response_text.strip()
+
+
+def call_ollama_generate(
+    prompt: str,
+    *,
+    model: str = "qwen2.5-coder:0.5b",
+    endpoint: str = "http://localhost:11434/api/generate",
+    timeout: int = 120,
+) -> str:
+    """Call local Ollama /api/generate synchronously and return response text."""
+    payload = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0.1},
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return str(data.get("response", ""))
+
+
+def find_default_types_hpp(root: Path) -> Path | None:
+    """Locate include/lbpk/types.hpp if already generated in the workspace."""
+    candidates = [
+        root / "include/lbpk/types.hpp",
+        root / "build/private/decompiled_scaffold/include/lbpk/types.hpp",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def validate_cpp20_syntax(
+    code: str,
+    *,
+    types_hpp: Path | None = None,
+    gxx: str = "g++",
+) -> tuple[bool, str]:
+    """Validate C++20 syntax of rewritten code using g++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only."""
+    if not code.strip():
+        return False, "empty code block"
+
+    if types_hpp is not None and types_hpp.is_file():
+        preamble = f'#include "{types_hpp}"\n'
+    else:
+        preamble = MINIMAL_LBPK_PREAMBLE
+
+    source = f"{preamble}\n{code}\n"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src_path = Path(tmpdir) / "rewrite_check.cpp"
+        src_path.write_text(source, encoding="utf-8")
+        proc = subprocess.run(
+            [gxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", str(src_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0, (proc.stderr or proc.stdout).strip()
+
+
+def run_batch(
+    records: list[dict[str, Any]],
+    *,
+    model: str = "qwen2.5-coder:0.5b",
+    endpoint: str = "http://localhost:11434/api/generate",
+    dry_run: bool = False,
+    limit: int = 0,
+    types_hpp: Path | None = None,
+    timeout: int = 120,
+) -> dict[str, Any]:
+    """Process a list of batch records via Ollama (or dry-run) and validate syntax."""
+    selected = records[:limit] if limit > 0 else records
+    results: list[dict[str, Any]] = []
+    passed = 0
+    failed = 0
+    errors = 0
+
+    for rec in selected:
+        addr = rec.get("address", "")
+        prompt = rec.get("prompt", "")
+        if dry_run:
+            results.append({
+                "address": addr,
+                "module": rec.get("module"),
+                "symbol_name": rec.get("symbol_name"),
+                "status": "dry_run",
+                "prompt_preview": prompt[:300],
+            })
+            continue
+
+        try:
+            raw_resp = call_ollama_generate(prompt, model=model, endpoint=endpoint, timeout=timeout)
+            code = extract_cpp_code_block(raw_resp)
+            ok, diag = validate_cpp20_syntax(code, types_hpp=types_hpp)
+            if ok:
+                passed += 1
+                status = "pass"
+            else:
+                failed += 1
+                status = "fail"
+            results.append({
+                "address": addr,
+                "module": rec.get("module"),
+                "symbol_name": rec.get("symbol_name"),
+                "status": status,
+                "rewritten_code": code,
+                "diagnostics": diag,
+            })
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            errors += 1
+            results.append({
+                "address": addr,
+                "module": rec.get("module"),
+                "symbol_name": rec.get("symbol_name"),
+                "status": "error",
+                "diagnostics": str(exc),
+            })
+
+    return {
+        "model": model,
+        "endpoint": endpoint,
+        "dry_run": dry_run,
+        "stats": {
+            "total": len(selected),
+            "passed": passed,
+            "failed": failed,
+            "errors": errors,
+        },
+        "results": results,
+    }
+
+
+def main() -> int:
+    root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("batch", type=Path, help="Input JSONL batch file")
+    parser.add_argument("--model", type=str, default="qwen2.5-coder:0.5b")
+    parser.add_argument("--endpoint", type=str, default="http://localhost:11434/api/generate")
+    parser.add_argument("--limit", type=int, default=0, help="Max functions to process (0 = all)")
+    parser.add_argument("--dry-run", action="store_true", help="Write prompt previews without calling Ollama")
+    parser.add_argument("--types-hpp", type=Path, default=None, help="Optional path to include/lbpk/types.hpp")
+    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--out", type=Path, default=None, help="Output JSON path")
+    args = parser.parse_args()
+
+    records = [
+        json.loads(line)
+        for line in args.batch.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    types_hpp = args.types_hpp if args.types_hpp is not None else find_default_types_hpp(root)
+    output = run_batch(
+        records,
+        model=args.model,
+        endpoint=args.endpoint,
+        dry_run=args.dry_run,
+        limit=args.limit,
+        types_hpp=types_hpp,
+        timeout=args.timeout,
+    )
+
+    out_path = args.out or (root / "build/private/llm_rewrites" / f"{args.batch.stem}.json")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
+
+    print(json.dumps({"out": str(out_path), **output["stats"]}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
