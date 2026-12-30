@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from tools.verify_llm_equivalence import MINIMAL_PREAMBLE as EQUIV_PREAMBLE, verify_equivalence
+    from tools.verify_llm_equivalence import MINIMAL_PREAMBLE as EQUIV_PREAMBLE, parse_cpp_function_header, verify_equivalence
 except ImportError:
-    from verify_llm_equivalence import MINIMAL_PREAMBLE as EQUIV_PREAMBLE, verify_equivalence
+    from verify_llm_equivalence import MINIMAL_PREAMBLE as EQUIV_PREAMBLE, parse_cpp_function_header, verify_equivalence
 
 FENCED_BLOCK_RE = re.compile(
     r"```(?:cpp|c\+\+|cxx|cc|c)?\s*\n(.*?)```",
@@ -50,13 +50,45 @@ using ConstByteSpan = std::span<const std::byte>;
 
 
 def extract_cpp_code_block(response_text: str) -> str:
-    """Extract the first C++ fenced code block from an LLM response, or strip prose."""
+    """Extract the first C++ fenced code block from an LLM response, stripping <think> tags."""
     if not response_text:
         return ""
-    match = FENCED_BLOCK_RE.search(response_text)
+    cleaned = re.sub(r"<think>.*?</think>", "", response_text, flags=re.DOTALL | re.IGNORECASE).strip()
+    match = FENCED_BLOCK_RE.search(cleaned)
     if match:
         return match.group(1).strip()
-    return response_text.strip()
+    return cleaned
+
+
+def assess_rewrite_quality(orig_code: str, rewritten_code: str) -> dict[str, Any]:
+    """Check whether the LLM actually improved naming/readability instead of copying verbatim."""
+    p_orig = parse_cpp_function_header(orig_code)
+    p_new = parse_cpp_function_header(rewritten_code)
+    renamed_fn = False
+    renamed_vars = False
+    if p_orig and p_new:
+        orig_name, new_name = p_orig[1], p_new[1]
+        renamed_fn = orig_name.startswith("fn_") and not new_name.startswith("fn_") and new_name != orig_name
+        orig_pnames = [n for _, n in p_orig[2]]
+        new_pnames = [n for _, n in p_new[2]]
+        if orig_pnames and orig_pnames != new_pnames:
+            renamed_vars = True
+    if not renamed_vars:
+        # Also credit renaming generic Ghidra locals like u_1, i_1, f_1
+        orig_generics = set(re.findall(r"\b(?:[uifp]_\d+|arg\d+)\b", orig_code))
+        new_generics = set(re.findall(r"\b(?:[uifp]_\d+|arg\d+)\b", rewritten_code))
+        if orig_generics and len(new_generics) < len(orig_generics):
+            renamed_vars = True
+    has_doc_comment = "///" in rewritten_code or "// [LBPK" in rewritten_code
+    # Quality passes if function was renamed (when it was fn_*) OR variables were meaningfully renamed
+    needs_fn_rename = bool(p_orig and p_orig[1].startswith("fn_"))
+    quality_ok = (renamed_fn if needs_fn_rename else True) and (renamed_vars or not (p_orig and p_orig[2]))
+    return {
+        "renamed_fn": renamed_fn,
+        "renamed_vars": renamed_vars,
+        "has_doc_comment": has_doc_comment,
+        "quality_ok": quality_ok,
+    }
 
 
 def call_ollama_generate(
@@ -160,14 +192,16 @@ def _process_one(
         if ok:
             status = "pass"
             equiv_res: dict[str, Any] = {}
+            orig_code = rec.get("orig_cpp20") or f"{rec.get('signature', '')} {{\n{rec.get('body', '')}\n}}"
+            qual_res = assess_rewrite_quality(orig_code, code)
             if verify_equiv:
-                orig_code = rec.get("orig_cpp20") or f"{rec.get('signature', '')} {{\n{rec.get('body', '')}\n}}"
                 equiv_res = verify_equivalence(orig_code, code)
                 if not equiv_res.get("equivalent"):
                     status = "equiv_fail"
         else:
             status = "fail"
             equiv_res = {}
+            qual_res = {"renamed_fn": False, "renamed_vars": False, "has_doc_comment": False, "quality_ok": False}
         return {
             "address": addr,
             "module": rec.get("module"),
@@ -178,6 +212,7 @@ def _process_one(
             "equiv_ok": equiv_res.get("equivalent"),
             "equiv_vectors": equiv_res.get("vectors_tested", 0),
             "equiv_error": equiv_res.get("error"),
+            **qual_res,
         }
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         return {
@@ -233,6 +268,8 @@ def run_batch(
 
     passed = sum(1 for r in results if r["status"] in ("pass", "equiv_fail"))
     equiv_passed = sum(1 for r in results if r["status"] == "pass" and r.get("equiv_ok") is True)
+    quality_passed = sum(1 for r in results if r["status"] == "pass" and r.get("equiv_ok") is True and r.get("quality_ok") is True)
+    renamed_fns = sum(1 for r in results if r["status"] == "pass" and r.get("equiv_ok") is True and r.get("renamed_fn") is True)
     failed = sum(1 for r in results if r["status"] == "fail")
     errors = sum(1 for r in results if r["status"] == "error")
 
@@ -244,6 +281,8 @@ def run_batch(
             "total": len(selected),
             "passed": passed,
             "equiv_passed": equiv_passed,
+            "quality_passed": quality_passed,
+            "renamed_fns": renamed_fns,
             "failed": failed,
             "errors": errors,
         },

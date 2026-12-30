@@ -10,6 +10,7 @@ callers and forward_decls.hpp links remain 100% intact.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import re
 from pathlib import Path
@@ -97,6 +98,8 @@ def _find_matching_brace(text: str, open_idx: int) -> int:
 def apply_rewrites_to_scaffold(
     scaffold_dir: Path,
     verified: dict[str, dict[str, Any]],
+    *,
+    export_diff_path: Path | None = None,
 ) -> dict[str, int]:
     """Patch generated .cpp/.hpp files in scaffold_dir with verified LLM rewrites."""
     if not verified:
@@ -106,6 +109,7 @@ def apply_rewrites_to_scaffold(
     inc_dir = scaffold_dir / "include"
     files_modified = 0
     functions_applied = 0
+    diff_chunks: list[str] = []
 
     for cpp_path in sorted(src_dir.rglob("*.cpp")):
         text = cpp_path.read_text(encoding="utf-8")
@@ -176,7 +180,15 @@ def apply_rewrites_to_scaffold(
 
         if changed:
             new_parts.append(text[pos:])
-            cpp_path.write_text("".join(new_parts), encoding="utf-8")
+            new_cpp_text = "".join(new_parts)
+            if export_diff_path is not None:
+                diff_chunks.extend(difflib.unified_diff(
+                    text.splitlines(keepends=True),
+                    new_cpp_text.splitlines(keepends=True),
+                    fromfile=f"a/{cpp_path.relative_to(scaffold_dir)}",
+                    tofile=f"b/{cpp_path.relative_to(scaffold_dir)}",
+                ))
+            cpp_path.write_text(new_cpp_text, encoding="utf-8")
             files_modified += 1
             if new_hdr_decls:
                 rel = cpp_path.relative_to(src_dir).with_suffix(".hpp")
@@ -188,7 +200,22 @@ def apply_rewrites_to_scaffold(
                         htext = htext[:ns_close] + "\n".join(new_hdr_decls) + "\n" + htext[ns_close:]
                         hpp_path.write_text(htext, encoding="utf-8")
 
+    if export_diff_path is not None:
+        export_diff_path.parent.mkdir(parents=True, exist_ok=True)
+        export_diff_path.write_text("".join(diff_chunks), encoding="utf-8")
+
     return {"files_modified": files_modified, "functions_applied": functions_applied}
+
+
+def save_verified_index(index_path: Path, verified: dict[str, dict[str, Any]]) -> dict[str, int]:
+    """Merge verified rewrites into a persistent JSON index keyed by address."""
+    existing: dict[str, Any] = {}
+    if index_path.is_file():
+        existing = json.loads(index_path.read_text(encoding="utf-8")).get("rewrites", {})
+    existing.update(verified)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    index_path.write_text(json.dumps({"count": len(existing), "rewrites": existing}, indent=2) + "\n", encoding="utf-8")
+    return {"index_total": len(existing)}
 
 
 def main() -> int:
@@ -201,10 +228,14 @@ def main() -> int:
         default=root / "build/private/decompiled_scaffold",
         help="Target C++20 scaffold directory",
     )
+    parser.add_argument("--save-index", type=Path, default=None, help="Persist merged verified rewrites to JSON index")
+    parser.add_argument("--export-diff", type=Path, default=None, help="Export unified .patch diff preview")
     args = parser.parse_args()
 
     verified = load_verified_rewrites(args.rewrites)
-    stats = apply_rewrites_to_scaffold(args.scaffold_dir, verified)
+    stats = apply_rewrites_to_scaffold(args.scaffold_dir, verified, export_diff_path=args.export_diff)
+    if args.save_index is not None:
+        stats.update(save_verified_index(args.save_index, verified))
     print(json.dumps({"verified_loaded": len(verified), **stats}, indent=2))
     return 0
 

@@ -153,11 +153,24 @@ def build_function_context_comment(
 
 
 def build_llm_prompt(context_comment: str, signature: str, body: str) -> str:
-    """Format a compact prompt suitable for 0.5B-4B local coder models."""
+    """Format a compact, high-quality refactoring prompt for 4B local coder models."""
     indented_body = "\n".join(f"    {line}" if line.strip() else "" for line in body.strip().splitlines())
     return (
-        "Rewrite the following Ghidra-decompiled function into clean, idiomatic C++20.\n"
-        "Output ONLY a single ```cpp code block containing the context comment, intent comment, and function.\n\n"
+        "Refactor this Ghidra-decompiled C++20 function to clean, readable C++20.\n"
+        "Rules:\n"
+        "1. Keep the EXACT return type and parameter types (do NOT change pointer/int types).\n"
+        "2. If the function name starts with fn_, RENAME it to a descriptive snake_case name matching its behavior.\n"
+        "3. RENAME generic params/locals (arg0, arg1, self, u_1, i_1, f_1) to meaningful names and remove [[maybe_unused]] on used params.\n"
+        "4. Add a concise 1-line `///` comment above the function explaining what it does.\n"
+        "5. Output ONLY one ```cpp code block (no prose outside).\n\n"
+        "Example:\n"
+        "```cpp\n"
+        "/// Returns the sub-object pointer offset by 0x0C bytes.\n"
+        "int get_subobject_offset_0c(int base_addr) {\n"
+        "    return base_addr + 0xc;\n"
+        "}\n"
+        "```\n\n"
+        "Target:\n"
         f"{context_comment}\n"
         f"{signature} {{\n"
         f"{indented_body}\n"
