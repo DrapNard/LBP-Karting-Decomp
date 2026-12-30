@@ -106,7 +106,8 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         )
         self.assertTrue(is_direct_cpp20_body_safe("int", "return arg0 + 1;", "[[maybe_unused]] int arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return SQRT(arg0);", "[[maybe_unused]] float arg0"))
-        self.assertFalse(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))
+        self.assertTrue(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))
+        self.assertFalse(is_direct_cpp20_body_safe("int", "trapWord(0x1f); return 0;", ""))
         self.assertFalse(is_direct_cpp20_body_safe("int", "return in_r13;", ""))
         self.assertFalse(is_direct_cpp20_body_safe("void", "arg0[3] = arg0 + 3;", "[[maybe_unused]] lbpk::u32 *arg0"))
         self.assertFalse(is_direct_cpp20_body_safe("int", "return (int)arg0;", "[[maybe_unused]] char *arg0"))
@@ -123,8 +124,8 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
                 "body": "return arg0 + 1;",
             },
             "0x00010020": {
-                "normalized_signature": "float bad_round(float arg0)",
-                "body": "return ROUND(arg0);",
+                "normalized_signature": "int bad_trap(void)",
+                "body": "trapWord(0x1f); return 0;",
             },
         }
         res = build_scaffold(
@@ -137,7 +138,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         src = res["files"]["src/game/core/UFG_Core.cpp"]
         self.assertIn("int fn_00010000([[maybe_unused]] int arg0);", hdr)
         self.assertIn("int fn_00010000(int arg0) {\n    return arg0 + 1;\n}", src)
-        self.assertNotIn("ROUND(arg0);\n}", src.split("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")[0])
+        self.assertNotIn("trapWord(0x1f)", src.split("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")[0])
         self.assertIn("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)", src)
 
 

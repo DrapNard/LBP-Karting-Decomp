@@ -198,9 +198,9 @@ ALLOWED_GHIDRA_BASE_TYPES = {
 }
 
 UNSAFE_BODY_PAT = re.compile(
-    r"(?:\bFUN_[0-9a-fA-F]+\b|\b(?:PTR_|s_|LAB_|switchD_|caseD_|_opd_|[a-z]+Ram[0-9a-fA-F]+)|"
-    r"&\s*DAT_[0-9a-fA-F]+\b|\bDAT_[0-9a-fA-F]+\s*\[|"
-    r"\bsyscall\s*\(|\b(?:trapWord|LZCOUNT|TBLr|ROUND|ABS|FLOOR|CEIL|FABS|sync|instructionSynchronize|thunk_FUN_[0-9a-fA-F]+|(?:store|load)Vector[A-Za-z0-9_]*|vector[A-Z][A-Za-z0-9_]*)\b|\bstack0x|\._\d+_\d+_|\b(?:in_stack_|local_|[a-z]+Stack_|in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
+    r"(?:\bFUN_[0-9a-fA-F]+\b|\b(?:s_|LAB_|switchD_|caseD_|_opd_|[a-z]+Ram[0-9a-fA-F]+)|"
+    r"(?:&\s*)?\b(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\s*\)?\s*\[|\*\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\b|"
+    r"\bsyscall\s*\(|\b(?:trapWord|TBLr|sync|instructionSynchronize|thunk_FUN_[0-9a-fA-F]+|(?:store|load)Vector[A-Za-z0-9_]*|vector[A-Z][A-Za-z0-9_]*)\b|\bstack0x|\b[a-z]+Stack[0-9a-fA-F]{8}\b|\._\d+_\d+_|\b(?:in_stack_|in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
     r"ZEXT|SEXT|SUB\d|CARRY|SCARRY|SBORROW|CONCAT|POPCOUNT|"
     r"\bcode\b|\bunkbyte|\bundefined|->|\(void\)|"
     r"\b(?:true|false)\s*\+\s*|\breturn\s*;)"
@@ -352,11 +352,19 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
         return f"lbpk::ptr_cast<{raw_t}>({m.group(2)})"
 
     body = cast_var_pat.sub(_repl_cast_var, body)
+    # Zero-initialize uninitialized local declarations (e.g. local_38, uStack_10, i_1)
+    body = re.sub(
+        r"^([ \t]*(?:int|short|char|long|float|double|bool|lbpk::[usf](?:8|16|32|64))(?:\s*\*+)?\s*[A-Za-z_][A-Za-z0-9_]*);$",
+        r"\1{};",
+        body,
+        flags=re.MULTILINE,
+    )
     return body
 
 
 def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
     """Parse (ret_type, params_str) from a normalized Ghidra signature if C++20-safe."""
+    sig_str = re.sub(r"/\*.*?\*/", " ", sig_str).strip()
     m = re.match(r"^\s*([A-Za-z0-9_:\s\*]+?)\s+[A-Za-z0-9_:~]+\(([^)]*)\)\s*$", sig_str)
     if not m:
         return None
@@ -459,8 +467,9 @@ def is_direct_cpp20_body_safe(
             prefix = body[line_start:m.start()].strip()
             if prefix and not prefix.endswith(("{", "}", ";")):
                 return False
-        # Avoid pointer type / int-to-pointer mismatches on callee calls
-        if "*" in info[3]:
+        if "*" in info[3] or "*" in info[2]:
+            return False
+        if re.search(r"&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)", body):
             return False
     # Reject raw integer-to-pointer casts like (int *)0x1234 or (float *)i_1
     if re.search(r"\([A-Za-z0-9_:\s]+\*\)", body):
@@ -476,14 +485,29 @@ def is_direct_cpp20_body_safe(
     ptr_vars = re.findall(
         r"\b(?:int|short|char|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
         params_decl + "\n" + body,
+    ) + re.findall(
+        r"\b(?:int|short|char|long|float|double|lbpk::[usf](?:8|16|32|64))\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[",
+        body,
     )
     if ptr_vars:
         ptr_alt = "|".join(re.escape(p) for p in sorted(set(ptr_vars)))
-        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*(?:{ptr_alt})\b", body):
+        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*(?:{ptr_alt})\b", body):
             return False
-        if re.search(rf"\b(?:{ptr_alt})\s*=\s*(?:[ui]_\d+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*|lbpk::mem_at<[^>*]+>\([^;]+\)|[^;]+\[[^\]]+\]|\*[^;]+)\s*;", body):
+        if re.search(rf"\b(?:{ptr_alt})\s*=\s*(?:[ui]_\d+|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*|lbpk::mem_at<[^>*]+>\([^;]+\)|[^;]+\[[^\]]+\]|\*[^;]+)\s*;", body):
             return False
-    if "*" in ret_type and re.search(r"\breturn\s+(?:[ui]_\d+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*)\s*;", body):
+        if re.search(rf"\b(?:{ptr_alt})\s*=\s*&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\b", body):
+            return False
+        if re.search(rf"fn_[0-9a-fA-F]{{8}}\s*\([^;]*\b(?:{ptr_alt})\b", body):
+            return False
+    if "*" in ret_type and re.search(r"\breturn\s+(?:[ui]_\d+|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*)\s*;", body):
+        return False
+    if ret_type != "lbpk::u32 *" and re.search(r"\breturn\s+&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\s*;", body):
+        return False
+    # Reject 64-bit hex literals narrowing into 32-bit int/u32 (-Werror=overflow)
+    if re.search(r"\b0x[0-9a-fA-F]{9,16}\b", body) and (
+        re.search(r"\b(?:int|lbpk::[us]32)\b", ret_type + " " + params_decl + " " + body)
+        or "lbpk::" in body
+    ):
         return False
     # Reject pointer arithmetic compared to nullptr/NULL/0 (-Werror=address) and inc/dec on non-lvalue
     if re.search(r"[+-]\s*(?:0x)?[0-9a-fA-F]+\s*\)?\s*(?:==|!=)\s*(?:nullptr|NULL|0)\b|\)\s*(?:--|\+\+)|(?:--|\+\+)\s*\(", body):
@@ -491,8 +515,14 @@ def is_direct_cpp20_body_safe(
     # Reject bitwise & on float expressions
     if re.search(r"\bf_\d+\s*(?<!&)&(?!&)|(?<!&)&(?!&)\s*f_\d+|lbpk::mem_at<\s*float\s*>[^;]*(?<!&)&(?!&)", body):
         return False
-    # Reject DAT_ signed/unsigned comparisons (-Werror=sign-compare)
-    if "DAT_" in body and re.search(r"(?:==|!=|<=|>=|<|>)", body) and (
+    # Reject &DAT_ / &PTR_ assigned to scalar integer targets (pointer -> u32)
+    if re.search(
+        r"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\b",
+        body,
+    ):
+        return False
+    # Reject DAT_/PTR_ signed/unsigned comparisons (-Werror=sign-compare)
+    if ("DAT_" in body or "PTR_" in body) and re.search(r"(?:==|!=|<=|>=|<|>)", body) and (
         re.search(r"\bint\b", params_decl + " " + body)
         or re.search(r"(?:==|!=|<=|>=|<|>)\s*-\s*(?:0x)?[0-9a-fA-F]+", body)
     ):
@@ -516,12 +546,14 @@ def is_direct_cpp20_body_safe(
     # Reject goto or labels or asm
     if re.search(r"\b(?:goto|asm|__asm__|halt_baddata|swi)\b", body):
         return False
-    # Ensure non-void functions have a return statement and void functions don't return values
+    # Ensure non-void functions have a top-level trailing return and void functions don't return values
     has_val_ret = bool(re.search(r"\breturn\s+[^;]+;", body))
     if ret_type == "void" and has_val_ret:
         return False
-    if ret_type != "void" and not has_val_ret:
-        return False
+    if ret_type != "void":
+        last_line = next((ln for ln in reversed(body.splitlines()) if ln.strip()), "")
+        if not has_val_ret or not re.match(r"^\s*return\s+[^;]+;\s*$", last_line):
+            return False
     return True
 
 
@@ -709,11 +741,13 @@ def build_scaffold(
         "",
     ])
 
-    # Collect any DAT_xxxxxxxx guest globals referenced in Ghidra decompiled bodies
+    # Collect any DAT_xxxxxxxx and PTR_* guest globals referenced in Ghidra decompiled bodies
     dat_globals: set[str] = set()
+    ptr_globals: set[str] = set()
     for dec in (decompiled_by_addr or {}).values():
         txt = dec.get("body") or dec.get("normalized_c") or ""
         dat_globals.update(re.findall(r"\bDAT_([0-9a-fA-F]{8})\b", txt))
+        ptr_globals.update(re.findall(r"\bPTR_([A-Za-z0-9_]+)\b", txt))
 
     dat_lines = [
         "// Guest global addresses referenced by Ghidra-decompiled functions.",
@@ -724,6 +758,8 @@ def build_scaffold(
     ]
     for hex_addr in sorted(dat_globals):
         dat_lines.append(f"inline lbpk::u32 DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
+    for ptr_name in sorted(ptr_globals):
+        dat_lines.append(f"inline lbpk::u32 PTR_{ptr_name} = 0U;")
     dat_lines.extend(["} // namespace lbpk::globals", ""])
     files["include/lbpk/globals.hpp"] = "\n".join(dat_lines)
 
@@ -731,6 +767,7 @@ def build_scaffold(
         "// C++20 safe pointer/address bridge helpers for Ghidra-decompiled code.",
         "#pragma once",
         '#include "lbpk/types.hpp"',
+        "#include <bit>",
         "#include <cmath>",
         "#include <cstdint>",
         "#include <type_traits>",
@@ -767,6 +804,20 @@ def build_scaffold(
         "[[nodiscard]] inline double SQRT(double x) noexcept { return std::sqrt(x); }",
         "template <typename T>",
         "[[nodiscard]] inline double SQRT(T x) noexcept { return std::sqrt(static_cast<double>(x)); }",
+        "[[nodiscard]] inline float ROUND(float x) noexcept { return std::round(x); }",
+        "[[nodiscard]] inline double ROUND(double x) noexcept { return std::round(x); }",
+        "[[nodiscard]] inline float FLOOR(float x) noexcept { return std::floor(x); }",
+        "[[nodiscard]] inline double FLOOR(double x) noexcept { return std::floor(x); }",
+        "[[nodiscard]] inline float CEIL(float x) noexcept { return std::ceil(x); }",
+        "[[nodiscard]] inline double CEIL(double x) noexcept { return std::ceil(x); }",
+        "[[nodiscard]] inline float FABS(float x) noexcept { return std::fabs(x); }",
+        "[[nodiscard]] inline double FABS(double x) noexcept { return std::fabs(x); }",
+        "template <typename T>",
+        "[[nodiscard]] inline auto ABS(T x) noexcept { return x < T(0) ? -x : x; }",
+        "template <typename T>",
+        "[[nodiscard]] inline lbpk::u32 LZCOUNT(T x) noexcept {",
+        "    return static_cast<lbpk::u32>(std::countl_zero(static_cast<lbpk::u32>(x)));",
+        "}",
         "",
     ])
 
@@ -988,25 +1039,22 @@ def build_scaffold(
                     fn_candidates.append((addr, ns_name, fn_name, parsed_sig[0], parsed_sig[1], body_text))
             planned_shards.append((bucket, mod_name, sub, ns_name, file_stem, f"{sub}/{file_stem}", chunk, fn_ident_map))
 
+    declared_sigs: dict[str, tuple[str, str, str, str, int]] = {}
+    for addr, ns_name, fn_name, ret_t, params_decl, _body_text in fn_candidates:
+        param_count = 0 if not params_decl else len(params_decl.split(","))
+        declared_sigs[addr.lower()] = (ns_name, fn_name, ret_t, params_decl, param_count)
+
     promoted_sigs: dict[str, tuple[str, str, str, str, int]] = {}
-    for _pass in range(12):
-        added = 0
-        for addr, ns_name, fn_name, ret_t, params_decl, body_text in fn_candidates:
-            key = addr.lower()
-            if key in promoted_sigs:
-                continue
-            if is_direct_cpp20_body_safe(ret_t, body_text, params_decl, promoted_sigs=promoted_sigs):
-                param_count = 0 if not params_decl else len(params_decl.split(","))
-                promoted_sigs[key] = (ns_name, fn_name, ret_t, params_decl, param_count)
-                added += 1
-        if added == 0:
-            break
+    for addr, ns_name, fn_name, ret_t, params_decl, body_text in fn_candidates:
+        key = addr.lower()
+        if is_direct_cpp20_body_safe(ret_t, body_text, params_decl, promoted_sigs=declared_sigs):
+            promoted_sigs[key] = declared_sigs[key]
 
     fwd_by_ns: dict[str, list[str]] = defaultdict(list)
-    for _key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(promoted_sigs.items()):
+    for _key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(declared_sigs.items()):
         fwd_by_ns[ns_name].append(f"{ret_t} {fn_name}({params_decl});")
     fwd_lines = [
-        "// Forward declarations for all active C++20 promoted functions.",
+        "// Forward declarations for all C++20-typed functions.",
         "#pragma once",
         '#include "lbpk/types.hpp"',
         "",
@@ -1036,9 +1084,9 @@ def build_scaffold(
             sym_rec = (recovered_symbols or {}).get(addr, {})
             if sym_rec.get("name"):
                 symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
-            promo = promoted_sigs.get(addr.lower())
-            if promo:
-                hdr_lines.append(f"{promo[2]} {fn_name}({promo[3]}); // {addr} ({fn.get('range_bytes', 0)} B)")
+            decl_sig = declared_sigs.get(addr.lower())
+            if decl_sig:
+                hdr_lines.append(f"{decl_sig[2]} {fn_name}({decl_sig[3]}); // {addr} ({fn.get('range_bytes', 0)} B)")
             else:
                 hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
         hdr_lines.append(f"}} // namespace {ns_name}")
@@ -1088,7 +1136,11 @@ def build_scaffold(
                     src_lines.append(f"    {dl}" if dl else "")
                 src_lines.append("}")
             else:
-                src_lines.append(f"void {fn_name}() {{")
+                decl_sig = declared_sigs.get(addr.lower())
+                if decl_sig:
+                    src_lines.append(f"{decl_sig[2]} {fn_name}({decl_sig[3]}) {{")
+                else:
+                    src_lines.append(f"void {fn_name}() {{")
                 if body_text:
                     if dec.get("normalized_signature"):
                         src_lines.append(f"    // ghidra_sig: {dec['normalized_signature']}")
@@ -1097,6 +1149,8 @@ def build_scaffold(
                         src_lines.append(f"    {dl}" if dl else "")
                     src_lines.append("#else")
                     src_lines.append("    // TODO: port Ghidra draft above to native C++20")
+                    if decl_sig and decl_sig[2] != "void":
+                        src_lines.append("    return {};")
                     src_lines.append("#endif")
                 else:
                     src_lines.append("    // TODO: decompile function body")
