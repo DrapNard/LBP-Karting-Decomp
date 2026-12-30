@@ -9,6 +9,7 @@ from tools.export_cpp_module_scaffold import (
     is_direct_cpp20_body_safe,
     parse_clean_ghidra_signature,
     rewrite_ghidra_mem_derefs,
+    synthesize_struct_for_body,
     topo_sort_classes,
 )
 
@@ -104,6 +105,16 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
             rewrite_ghidra_mem_derefs("*(int *)(*(int *)(arg0 + 4) + 8) = 1;"),
             "lbpk::mem_at<int>(lbpk::mem_at<int>(arg0 + 4) + 8) = 1;",
         )
+        synth = synthesize_struct_for_body(
+            "0x00066CFC",
+            "[[maybe_unused]] int self",
+            "return lbpk::mem_at<int>(self + 0x10) - lbpk::mem_at<int>(self + 0x14);",
+        )
+        self.assertIsNotNone(synth)
+        assert synth is not None
+        self.assertEqual(synth[0], "[[maybe_unused]] AutoObj_00066cfc *self")
+        self.assertEqual(synth[1], "return self->field_10 - self->field_14;")
+        self.assertEqual(synth[2], [(0x10, "int", "field_10"), (0x14, "int", "field_14")])
         self.assertTrue(is_direct_cpp20_body_safe("int", "return arg0 + 1;", "[[maybe_unused]] int arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return SQRT(arg0);", "[[maybe_unused]] float arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))

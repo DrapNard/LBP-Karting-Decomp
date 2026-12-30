@@ -362,6 +362,61 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
     return body
 
 
+def synthesize_struct_for_body(
+    addr: str,
+    params_decl: str,
+    body: str,
+) -> tuple[str, str, list[tuple[int, str, str]]] | None:
+    """Upgrade `int self/arg0` + `lbpk::mem_at<T>(self + off)` to `AutoObj_<addr>*` + `self->field_xx`.
+
+    Returns (new_params_decl, new_body, sorted_fields[(offset, c_type, field_name)]) or None.
+    """
+    if not params_decl or "lbpk::mem_at<" not in body:
+        return None
+    parts = [p.strip() for p in params_decl.split(",")]
+    m_first = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(?:int|lbpk::u32)\s+(self|arg0)$", parts[0])
+    if not m_first:
+        return None
+    base_param = m_first.group(1)
+
+    mem_pat = re.compile(
+        rf"\blbpk::mem_at<\s*([A-Za-z0-9_:\s\*]+?)\s*>\(\s*{re.escape(base_param)}"
+        rf"(?:\s*\+\s*(0x[0-9a-fA-F]+|[0-9]+))?\s*\)"
+    )
+    fields_by_off: dict[int, tuple[str, str]] = {}
+    for m in mem_pat.finditer(body):
+        ftype = " ".join(m.group(1).split())
+        off_str = m.group(2)
+        off = int(off_str, 16) if (off_str and off_str.startswith("0x")) else (int(off_str) if off_str else 0)
+        fname = f"field_{off:x}"
+        prev = fields_by_off.get(off)
+        if prev and prev[0] != ftype:
+            return None
+        fields_by_off[off] = (ftype, fname)
+
+    if not fields_by_off:
+        return None
+
+    def _repl_mem(m: re.Match[str]) -> str:
+        off_str = m.group(2)
+        off = int(off_str, 16) if (off_str and off_str.startswith("0x")) else (int(off_str) if off_str else 0)
+        return f"{base_param}->{fields_by_off[off][1]}"
+
+    new_body = mem_pat.sub(_repl_mem, body)
+    new_body = re.sub(rf"\b{re.escape(base_param)}\s*(==|!=)\s*0\b", rf"{base_param} \1 nullptr", new_body)
+
+    body_nc = re.sub(r"/\*.*?\*/", " ", new_body, flags=re.DOTALL)
+    body_nc = re.sub(r"//[^\n]*", "", body_nc)
+    # Ensure base_param is ONLY used via ->field_... or ==/!= nullptr
+    if re.search(rf"\b{re.escape(base_param)}\b(?!->|\s*(?:==|!=)\s*nullptr)", body_nc):
+        return None
+
+    struct_name = f"AutoObj_{addr[2:].lower()}"
+    parts[0] = f"[[maybe_unused]] {struct_name} *{base_param}"
+    sorted_fields = [(off, ft, fn) for off, (ft, fn) in sorted(fields_by_off.items())]
+    return ", ".join(parts), new_body, sorted_fields
+
+
 def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
     """Parse (ret_type, params_str) from a normalized Ghidra signature if C++20-safe."""
     sig_str = re.sub(r"/\*.*?\*/", " ", sig_str).strip()
@@ -1045,13 +1100,38 @@ def build_scaffold(
         declared_sigs[addr.lower()] = (ns_name, fn_name, ret_t, params_decl, param_count)
 
     promoted_sigs: dict[str, tuple[str, str, str, str, int]] = {}
+    body_by_addr: dict[str, str] = {}
     for addr, ns_name, fn_name, ret_t, params_decl, body_text in fn_candidates:
         key = addr.lower()
         if is_direct_cpp20_body_safe(ret_t, body_text, params_decl, promoted_sigs=declared_sigs):
             promoted_sigs[key] = declared_sigs[key]
+            body_by_addr[key] = body_text
+
+    # Static struct synthesis: upgrade `int self/arg0` + `lbpk::mem_at<T>(self + off)` -> `AutoObj_<addr>*` + `self->field_xx`
+    called_hexes: set[str] = set()
+    for btxt in body_by_addr.values():
+        called_hexes.update(h.lower() for h in re.findall(r"\blbpk::[a-z0-9_]+::[a-z0-9_]+::fn_([0-9a-fA-F]{8})\b", btxt))
+
+    auto_structs_by_addr: dict[str, tuple[str, list[tuple[int, str, str]]]] = {}
+    for addr, ns_name, fn_name, ret_t, params_decl, _raw_b in fn_candidates:
+        key = addr.lower()
+        if key not in promoted_sigs or addr[2:].lower() in called_hexes:
+            continue
+        synth = synthesize_struct_for_body(addr, params_decl, body_by_addr[key])
+        if synth:
+            new_params, new_body, sorted_fields = synth
+            struct_name = f"AutoObj_{addr[2:].lower()}"
+            auto_structs_by_addr[key] = (struct_name, sorted_fields)
+            body_by_addr[key] = new_body
+            old_t = declared_sigs[key]
+            updated_t = (old_t[0], old_t[1], old_t[2], new_params, old_t[4])
+            declared_sigs[key] = updated_t
+            promoted_sigs[key] = updated_t
 
     fwd_by_ns: dict[str, list[str]] = defaultdict(list)
-    for _key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(declared_sigs.items()):
+    for key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(declared_sigs.items()):
+        if key in auto_structs_by_addr:
+            fwd_by_ns[ns_name].append(f"struct {auto_structs_by_addr[key][0]};")
         fwd_by_ns[ns_name].append(f"{ret_t} {fn_name}({params_decl});")
     fwd_lines = [
         "// Forward declarations for all C++20-typed functions.",
@@ -1085,6 +1165,12 @@ def build_scaffold(
             if sym_rec.get("name"):
                 symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
             decl_sig = declared_sigs.get(addr.lower())
+            auto_st = auto_structs_by_addr.get(addr.lower())
+            if auto_st:
+                hdr_lines.append(f"struct {auto_st[0]} {{")
+                for _off, ft, fname in auto_st[1]:
+                    hdr_lines.append(f"    {ft} {fname}{{}};")
+                hdr_lines.append("};")
             if decl_sig:
                 hdr_lines.append(f"{decl_sig[2]} {fn_name}({decl_sig[3]}); // {addr} ({fn.get('range_bytes', 0)} B)")
             else:
@@ -1120,7 +1206,7 @@ def build_scaffold(
             body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
             promo = promoted_sigs.get(addr.lower())
             if promo and body_text:
-                body_text = rewrite_ghidra_cpp20_exprs(body_text)
+                body_text = body_by_addr[addr.lower()]
                 active_cpp20_count += 1
                 clean_params = []
                 body_no_comments = re.sub(r"/\*.*?\*/", " ", body_text, flags=re.DOTALL)
