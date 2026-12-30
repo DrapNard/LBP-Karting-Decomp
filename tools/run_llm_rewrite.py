@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import subprocess
@@ -132,6 +133,62 @@ def validate_cpp20_syntax(
         return proc.returncode == 0, (proc.stderr or proc.stdout).strip()
 
 
+def _process_one(
+    rec: dict[str, Any],
+    *,
+    model: str,
+    endpoint: str,
+    dry_run: bool,
+    types_hpp: Path | None,
+    timeout: int,
+    verify_equiv: bool,
+) -> dict[str, Any]:
+    addr = rec.get("address", "")
+    prompt = rec.get("prompt", "")
+    if dry_run:
+        return {
+            "address": addr,
+            "module": rec.get("module"),
+            "symbol_name": rec.get("symbol_name"),
+            "status": "dry_run",
+            "prompt_preview": prompt[:300],
+        }
+    try:
+        raw_resp = call_ollama_generate(prompt, model=model, endpoint=endpoint, timeout=timeout)
+        code = extract_cpp_code_block(raw_resp)
+        ok, diag = validate_cpp20_syntax(code, types_hpp=types_hpp)
+        if ok:
+            status = "pass"
+            equiv_res: dict[str, Any] = {}
+            if verify_equiv:
+                orig_code = rec.get("orig_cpp20") or f"{rec.get('signature', '')} {{\n{rec.get('body', '')}\n}}"
+                equiv_res = verify_equivalence(orig_code, code)
+                if not equiv_res.get("equivalent"):
+                    status = "equiv_fail"
+        else:
+            status = "fail"
+            equiv_res = {}
+        return {
+            "address": addr,
+            "module": rec.get("module"),
+            "symbol_name": rec.get("symbol_name"),
+            "status": status,
+            "rewritten_code": code,
+            "diagnostics": diag,
+            "equiv_ok": equiv_res.get("equivalent"),
+            "equiv_vectors": equiv_res.get("vectors_tested", 0),
+            "equiv_error": equiv_res.get("error"),
+        }
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        return {
+            "address": addr,
+            "module": rec.get("module"),
+            "symbol_name": rec.get("symbol_name"),
+            "status": "error",
+            "diagnostics": str(exc),
+        }
+
+
 def run_batch(
     records: list[dict[str, Any]],
     *,
@@ -142,67 +199,42 @@ def run_batch(
     types_hpp: Path | None = None,
     timeout: int = 120,
     verify_equiv: bool = True,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """Process a list of batch records via Ollama (or dry-run) and validate syntax & behavior."""
     selected = records[:limit] if limit > 0 else records
-    results: list[dict[str, Any]] = []
-    passed = 0
-    equiv_passed = 0
-    failed = 0
-    errors = 0
+    if workers > 1 and not dry_run:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(
+                lambda r: _process_one(
+                    r,
+                    model=model,
+                    endpoint=endpoint,
+                    dry_run=dry_run,
+                    types_hpp=types_hpp,
+                    timeout=timeout,
+                    verify_equiv=verify_equiv,
+                ),
+                selected,
+            ))
+    else:
+        results = [
+            _process_one(
+                r,
+                model=model,
+                endpoint=endpoint,
+                dry_run=dry_run,
+                types_hpp=types_hpp,
+                timeout=timeout,
+                verify_equiv=verify_equiv,
+            )
+            for r in selected
+        ]
 
-    for rec in selected:
-        addr = rec.get("address", "")
-        prompt = rec.get("prompt", "")
-        if dry_run:
-            results.append({
-                "address": addr,
-                "module": rec.get("module"),
-                "symbol_name": rec.get("symbol_name"),
-                "status": "dry_run",
-                "prompt_preview": prompt[:300],
-            })
-            continue
-
-        try:
-            raw_resp = call_ollama_generate(prompt, model=model, endpoint=endpoint, timeout=timeout)
-            code = extract_cpp_code_block(raw_resp)
-            ok, diag = validate_cpp20_syntax(code, types_hpp=types_hpp)
-            if ok:
-                passed += 1
-                status = "pass"
-                equiv_res: dict[str, Any] = {}
-                if verify_equiv:
-                    orig_code = rec.get("orig_cpp20") or f"{rec.get('signature', '')} {{\n{rec.get('body', '')}\n}}"
-                    equiv_res = verify_equivalence(orig_code, code)
-                    if equiv_res.get("equivalent"):
-                        equiv_passed += 1
-                    else:
-                        status = "equiv_fail"
-            else:
-                failed += 1
-                status = "fail"
-                equiv_res = {}
-            results.append({
-                "address": addr,
-                "module": rec.get("module"),
-                "symbol_name": rec.get("symbol_name"),
-                "status": status,
-                "rewritten_code": code,
-                "diagnostics": diag,
-                "equiv_ok": equiv_res.get("equivalent"),
-                "equiv_vectors": equiv_res.get("vectors_tested", 0),
-                "equiv_error": equiv_res.get("error"),
-            })
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-            errors += 1
-            results.append({
-                "address": addr,
-                "module": rec.get("module"),
-                "symbol_name": rec.get("symbol_name"),
-                "status": "error",
-                "diagnostics": str(exc),
-            })
+    passed = sum(1 for r in results if r["status"] in ("pass", "equiv_fail"))
+    equiv_passed = sum(1 for r in results if r["status"] == "pass" and r.get("equiv_ok") is True)
+    failed = sum(1 for r in results if r["status"] == "fail")
+    errors = sum(1 for r in results if r["status"] == "error")
 
     return {
         "model": model,
@@ -230,6 +262,7 @@ def main() -> int:
     parser.add_argument("--types-hpp", type=Path, default=None, help="Optional path to include/lbpk/types.hpp")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--no-verify-equivalence", action="store_true", help="Skip differential behavioral verification")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel worker threads")
     parser.add_argument("--out", type=Path, default=None, help="Output JSON path")
     args = parser.parse_args()
 
@@ -248,6 +281,7 @@ def main() -> int:
         types_hpp=types_hpp,
         timeout=args.timeout,
         verify_equiv=not args.no_verify_equivalence,
+        workers=args.workers,
     )
 
     out_path = args.out or (root / "build/private/llm_rewrites" / f"{args.batch.stem}.json")
