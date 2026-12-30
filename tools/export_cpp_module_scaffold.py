@@ -190,6 +190,98 @@ def pick_shard_hub_label(
     return best_tag
 
 
+ALLOWED_GHIDRA_BASE_TYPES = {
+    "void", "bool", "char", "short", "int", "long", "float", "double",
+    "lbpk::u8", "lbpk::u16", "lbpk::u32", "lbpk::u64",
+    "lbpk::s8", "lbpk::s16", "lbpk::s32", "lbpk::s64",
+    "lbpk::f32", "lbpk::f64",
+}
+
+UNSAFE_BODY_PAT = re.compile(
+    r"(?:\bFUN_[0-9a-fA-F]+\b|\bDAT_[0-9a-fA-F]+\b|\b(?:PTR_|s_|LAB_|switchD_|caseD_|_opd_|[a-z]+Ram[0-9a-fA-F]+)|"
+    r"\bsyscall\s*\(|\b(?:SQRT|ROUND|ABS|FLOOR|CEIL|FABS)\b|\b(?:in_[rfv]\d+|in_cr\d*|in_lr|in_ctr|in_xer|extraout_|unaff_)|"
+    r"lbpk::|ZEXT|SEXT|SUB\d|CARRY|SCARRY|SBORROW|CONCAT|POPCOUNT|"
+    r"\bcode\b|\bunkbyte|\bundefined|\*\([^)]+\*\)\(|/\*\s*field_|->|\(void\)|"
+    r"\b(?:true|false)\s*\+\s*|\breturn\s*;)"
+)
+
+
+def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
+    """Parse (ret_type, params_str) from a normalized Ghidra signature if C++20-safe."""
+    m = re.match(r"^\s*([A-Za-z0-9_:\s\*]+?)\s+[A-Za-z0-9_:~]+\(([^)]*)\)\s*$", sig_str)
+    if not m:
+        return None
+    ret_raw = " ".join(m.group(1).split())
+    if ret_raw == "char *":
+        ret_raw = "const char *"
+    params_raw = m.group(2).strip()
+    if ret_raw.removeprefix("const ").rstrip("* ").strip() not in ALLOWED_GHIDRA_BASE_TYPES:
+        return None
+    if not params_raw or params_raw == "void":
+        return ret_raw, ""
+    if "..." in params_raw:
+        return None
+    clean_params: list[str] = []
+    for p in params_raw.split(","):
+        p_s = " ".join(p.strip().split())
+        pm = re.match(r"^([A-Za-z0-9_:\s]+?)(?:\s*(\*+)\s*|\s+)([A-Za-z_][A-Za-z0-9_]*)$", p_s)
+        if not pm:
+            return None
+        stars = pm.group(2) or ""
+        ptype = " ".join(pm.group(1).split()) + (f" {stars}" if stars else "")
+        pname = pm.group(3)
+        base = ptype.rstrip("* ").strip()
+        if base not in ALLOWED_GHIDRA_BASE_TYPES:
+            return None
+        clean_params.append(f"[[maybe_unused]] {ptype} {pname}")
+    return ret_raw, ", ".join(clean_params)
+
+
+def is_direct_cpp20_body_safe(ret_type: str, body: str, params_decl: str = "") -> bool:
+    """Conservative check that a self-contained Ghidra body compiles under -Wall -Wextra -Werror."""
+    if not body or UNSAFE_BODY_PAT.search(body):
+        return False
+    # Reject raw integer-to-pointer casts like (int *)0x1234 or (float *)i_1
+    if re.search(r"\([A-Za-z0-9_:\s]+\*\)", body):
+        return False
+    # Reject pointer casts to int/u32
+    if re.search(r"\(\s*(?:int|lbpk::[us]32|long)\s*\)\s*[A-Za-z_]+\*", body):
+        return False
+    if ("*" in params_decl or "*" in body) and re.search(
+        r"\(\s*(?:int|short|char|long|unsigned(?:\s+int)?|lbpk::[us](?:8|16|32))\s*\)",
+        body,
+    ):
+        return False
+    ptr_params = re.findall(r"\*\s*([A-Za-z_][A-Za-z0-9_]*)\b", params_decl)
+    if ptr_params:
+        ptr_alt = "|".join(re.escape(p) for p in ptr_params)
+        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\])\s*=\s*(?:{ptr_alt})\b", body):
+            return False
+    # Reject char* assigned string literals (-Werror=write-strings)
+    if '"' in body and re.search(r"\bchar\s*\*", params_decl + " " + body):
+        return False
+    # Reject unparenthesized +/- or shifts mixed with bitwise ops (-Werror=parentheses)
+    if re.search(
+        r"(?:[+-]\s*[^;()]+(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
+        r"(?:>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|))[^;()]+[+-]|"
+        r"(?:<<|>>)[^;()]*(?:(?<!&)&(?!&)|(?<!\|)\|(?!\|))|"
+        r"(?:(?<!&)&(?!&)|(?<!\|)\|(?!\|))[^;()]*(?:<<|>>)|"
+        r"(?<!&)&(?!&)[^;()]*(?<!\|)\|(?!\|))",
+        body,
+    ):
+        return False
+    # Reject goto or labels or asm
+    if re.search(r"\b(?:goto|asm|__asm__|halt_baddata|swi)\b", body):
+        return False
+    # Ensure non-void functions have a return statement and void functions don't return values
+    has_val_ret = bool(re.search(r"\breturn\s+[^;]+;", body))
+    if ret_type == "void" and has_val_ret:
+        return False
+    if ret_type != "void" and not has_val_ret:
+        return False
+    return True
+
+
 def cluster_functions_by_callgraph(
     mod_funcs: list[dict[str, Any]],
     inv_by_addr: dict[str, dict[str, Any]],
@@ -475,6 +567,7 @@ def build_scaffold(
     cmake_targets: dict[str, list[str]] = defaultdict(list)
     subdir_counts: dict[str, dict[str, int]] = defaultdict(lambda: {"classes": 0, "functions": 0})
     header_only_classes = 0
+    active_cpp20_count = 0
 
     # 1. Emit one .hpp per RTTI class, and .cpp only if the class has methods/constructors
     for raw_name, info in class_info.items():
@@ -631,7 +724,19 @@ def build_scaffold(
                 fn_ident_map[addr] = fn_name
                 if sym_rec.get("name"):
                     symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
-                hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
+                dec = (decompiled_by_addr or {}).get(addr)
+                body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
+                parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
+                direct_ready = bool(
+                    parsed_sig
+                    and body_text
+                    and is_direct_cpp20_body_safe(parsed_sig[0], body_text, parsed_sig[1])
+                )
+                if direct_ready and parsed_sig is not None:
+                    ret_t, params_decl = parsed_sig
+                    hdr_lines.append(f"{ret_t} {fn_name}({params_decl}); // {addr} ({fn.get('range_bytes', 0)} B)")
+                else:
+                    hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
             hdr_lines.append(f"}} // namespace {ns_name}")
             hdr_lines.append("")
             files[hdr_rel] = "\n".join(hdr_lines)
@@ -654,21 +759,30 @@ def build_scaffold(
                     src_lines.append(f"// evidence: {ev}")
                 if callers or callees:
                     src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
-                src_lines.append(f"void {fn_name}() {{")
                 dec = (decompiled_by_addr or {}).get(addr)
                 body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
-                if body_text:
-                    if dec.get("normalized_signature"):
-                        src_lines.append(f"    // ghidra_sig: {dec['normalized_signature']}")
-                    src_lines.append("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")
+                parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
+                if parsed_sig and body_text and is_direct_cpp20_body_safe(parsed_sig[0], body_text, parsed_sig[1]):
+                    ret_t, params_decl = parsed_sig
+                    active_cpp20_count += 1
+                    src_lines.append(f"{ret_t} {fn_name}({params_decl}) {{")
                     for dl in body_text.splitlines():
                         src_lines.append(f"    {dl}" if dl else "")
-                    src_lines.append("#else")
-                    src_lines.append("    // TODO: port Ghidra draft above to native C++20")
-                    src_lines.append("#endif")
+                    src_lines.append("}")
                 else:
-                    src_lines.append("    // TODO: decompile function body")
-                src_lines.append("}")
+                    src_lines.append(f"void {fn_name}() {{")
+                    if body_text:
+                        if dec.get("normalized_signature"):
+                            src_lines.append(f"    // ghidra_sig: {dec['normalized_signature']}")
+                        src_lines.append("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")
+                        for dl in body_text.splitlines():
+                            src_lines.append(f"    {dl}" if dl else "")
+                        src_lines.append("#else")
+                        src_lines.append("    // TODO: port Ghidra draft above to native C++20")
+                        src_lines.append("#endif")
+                    else:
+                        src_lines.append("    // TODO: decompile function body")
+                    src_lines.append("}")
                 src_lines.append("")
             src_lines.append(f"}} // namespace {ns_name}")
             src_lines.append("")
@@ -750,6 +864,7 @@ def build_scaffold(
         "source_count": total_sources,
         "header_only_classes": header_only_classes,
         "decompiled_bodies_injected": len(decompiled_by_addr or {}),
+        "active_cpp20_bodies": active_cpp20_count,
         "cmake_targets": {k: len(v) for k, v in sorted(cmake_targets.items())},
         "total_classes_emitted": len(class_info),
         "total_function_stubs_emitted": sum(v["functions"] for v in subdir_counts.values()),

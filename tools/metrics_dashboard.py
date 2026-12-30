@@ -32,6 +32,7 @@ def build_dashboard(
             "named_functions_percent": round(100.0 * named_funcs / total_funcs, 2),
             "unique_source_units": sym_summary.get("unique_source_units", 0),
             "decompiled_bodies_injected": decompiled_bodies,
+            "active_cpp20_bodies": scaffold_summary.get("active_cpp20_bodies", 0),
         },
         "rtti": {
             "classes": rtti_summary.get("type_info_count", 0),

@@ -7,7 +7,8 @@
     "named_functions": 26033,
     "named_functions_percent": 44.22,
     "unique_source_units": 495,
-    "decompiled_bodies_injected": 35762
+    "decompiled_bodies_injected": 35762,
+    "active_cpp20_bodies": 671
   },
   "rtti": {
     "classes": 525,

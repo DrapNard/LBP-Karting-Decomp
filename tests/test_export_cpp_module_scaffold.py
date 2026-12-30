@@ -3,7 +3,13 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from tools.export_cpp_module_scaffold import build_scaffold, havok_subsystem_for_class, topo_sort_classes
+from tools.export_cpp_module_scaffold import (
+    build_scaffold,
+    havok_subsystem_for_class,
+    is_direct_cpp20_body_safe,
+    parse_clean_ghidra_signature,
+    topo_sort_classes,
+)
 
 
 class ExportCppModuleScaffoldTests(unittest.TestCase):
@@ -86,6 +92,47 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
                     [gxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wsuggest-override", "-fsyntax-only", f"-I{root / 'include'}", *cpps],
                     check=True,
                 )
+
+    def test_direct_cpp20_body_promotion_and_safety_filters(self) -> None:
+        self.assertEqual(
+            parse_clean_ghidra_signature("int foo(lbpk::u32 arg0, char *arg1)"),
+            ("int", "[[maybe_unused]] lbpk::u32 arg0, [[maybe_unused]] char * arg1"),
+        )
+        self.assertEqual(parse_clean_ghidra_signature("char * get_name(void)"), ("const char *", ""))
+        self.assertTrue(is_direct_cpp20_body_safe("int", "return arg0 + 1;", "[[maybe_unused]] int arg0"))
+        self.assertFalse(is_direct_cpp20_body_safe("float", "return SQRT(arg0);", "[[maybe_unused]] float arg0"))
+        self.assertFalse(is_direct_cpp20_body_safe("int", "return in_r13;", ""))
+        self.assertFalse(is_direct_cpp20_body_safe("void", "arg0[3] = arg0 + 3;", "[[maybe_unused]] lbpk::u32 *arg0"))
+        self.assertFalse(is_direct_cpp20_body_safe("int", "return (int)arg0;", "[[maybe_unused]] char *arg0"))
+
+        classification = {
+            "functions": [
+                {"address": "0x00010000", "range_bytes": 16, "bucket": "game", "module": "UFG.Core", "confidence": "direct_string", "evidence": ["test"]},
+                {"address": "0x00010020", "range_bytes": 16, "bucket": "game", "module": "UFG.Core", "confidence": "direct_string", "evidence": ["test"]},
+            ]
+        }
+        decompiled = {
+            "0x00010000": {
+                "normalized_signature": "int add_one(int arg0)",
+                "body": "return arg0 + 1;",
+            },
+            "0x00010020": {
+                "normalized_signature": "float bad_sqrt(float arg0)",
+                "body": "return SQRT(arg0);",
+            },
+        }
+        res = build_scaffold(
+            classification,
+            {"classes": [], "vtables": []},
+            decompiled_by_addr=decompiled,
+        )
+        self.assertEqual(res["summary"]["active_cpp20_bodies"], 1)
+        hdr = res["files"]["include/game/core/UFG_Core.hpp"]
+        src = res["files"]["src/game/core/UFG_Core.cpp"]
+        self.assertIn("int fn_00010000([[maybe_unused]] int arg0);", hdr)
+        self.assertIn("int fn_00010000([[maybe_unused]] int arg0) {\n    return arg0 + 1;\n}", src)
+        self.assertNotIn("SQRT(arg0);\n}", src.split("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)")[0])
+        self.assertIn("#if defined(LBPK_ENABLE_GHIDRA_DRAFT)", src)
 
 
 if __name__ == "__main__":
