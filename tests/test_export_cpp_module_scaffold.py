@@ -117,8 +117,16 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         self.assertEqual(synth[1], "return self->field_10 - self->field_14;")
         self.assertEqual(synth[2], [(0x10, "int", "field_10"), (0x14, "int", "field_14")])
         self.assertEqual(
-            rewrite_ghidra_cpp20_exprs("return (double)f_1 + SQRT(f_2);"),
-            "return static_cast<double>(f_1) + std::sqrt(f_2);",
+            rewrite_ghidra_cpp20_exprs("return (double)SQRT(f_1);"),
+            "return static_cast<double>(std::sqrt(f_1));",
+        )
+        self.assertEqual(
+            rewrite_ghidra_cpp20_exprs("return lbpk::zext48(u_1);"),
+            "return static_cast<lbpk::u64>(u_1);",
+        )
+        self.assertEqual(
+            rewrite_ghidra_cpp20_exprs("return CONCAT11(hi, lo);"),
+            "return static_cast<lbpk::u16>((static_cast<lbpk::u16>(hi) << 8) | static_cast<lbpk::u16>(lo));",
         )
         synth_arr = synthesize_struct_for_body(
             "0x0001D4E8",

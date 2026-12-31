@@ -352,12 +352,6 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
         return f"lbpk::ptr_cast<{raw_t}>({m.group(2)})"
 
     body = cast_var_pat.sub(_repl_cast_var, body)
-    # Rewrite C-style scalar casts (double)x -> static_cast<T>(x) (skipping ::, (, [)
-    scalar_pat = re.compile(
-        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\)\s*"
-        r"(0x[0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?[fFuUlL]*|[A-Za-z_][A-Za-z0-9_]*(?:->[A-Za-z_][A-Za-z0-9_]*)?)\b(?!\s*(?:\(|::|\[))"
-    )
-    body = scalar_pat.sub(r"static_cast<\1>(\2)", body)
     # Rewrite uppercase Ghidra math intrinsics to native C++20 <cmath>
     for g_name, std_name in (
         ("SQRT", "std::sqrt"),
@@ -367,6 +361,132 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
         ("FABS", "std::fabs"),
     ):
         body = re.sub(rf"\b{g_name}\s*\(", f"{std_name}(", body)
+    # Rewrite Ghidra zext48/sext48/CONCAT11/CONCAT22 to native C++20 casts & shifts
+    for g_fn, cpp_cast in (("lbpk::zext48", "lbpk::u64"), ("lbpk::sext48", "lbpk::s64")):
+        z_pat = re.compile(rf"\b{re.escape(g_fn)}\s*\(")
+        while True:
+            zm = z_pat.search(body)
+            if not zm:
+                break
+            open_i = zm.end() - 1
+            depth, in_s, esc, close_i = 0, False, False, -1
+            for i in range(open_i, len(body)):
+                c = body[i]
+                if esc:
+                    esc = False
+                    continue
+                if c == "\\" and in_s:
+                    esc = True
+                    continue
+                if c == '"':
+                    in_s = not in_s
+                    continue
+                if in_s:
+                    continue
+                if c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_i = i
+                        break
+            if close_i == -1:
+                break
+            inner = body[open_i + 1 : close_i]
+            body = body[: zm.start()] + f"static_cast<{cpp_cast}>({inner})" + body[close_i + 1 :]
+
+    for cname, out_t, shift in (("CONCAT11", "lbpk::u16", 8), ("CONCAT22", "lbpk::u32", 16)):
+        c_pat = re.compile(rf"\b{cname}\s*\(")
+        while True:
+            cm = c_pat.search(body)
+            if not cm:
+                break
+            open_i = cm.end() - 1
+            depth, in_s, esc, comma_i, close_i = 0, False, False, -1, -1
+            for i in range(open_i, len(body)):
+                c = body[i]
+                if esc:
+                    esc = False
+                    continue
+                if c == "\\" and in_s:
+                    esc = True
+                    continue
+                if c == '"':
+                    in_s = not in_s
+                    continue
+                if in_s:
+                    continue
+                if c == "(":
+                    depth += 1
+                elif c == "," and depth == 1 and comma_i == -1:
+                    comma_i = i
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_i = i
+                        break
+            if comma_i == -1 or close_i == -1:
+                break
+            hi = body[open_i + 1 : comma_i].strip()
+            lo = body[comma_i + 1 : close_i].strip()
+            repl = f"static_cast<{out_t}>((static_cast<{out_t}>({hi}) << {shift}) | static_cast<{out_t}>({lo}))"
+            body = body[: cm.start()] + repl + body[close_i + 1 :]
+
+    # Rewrite C-style scalar casts (double)x, (double)(expr), (double)fn(args) -> static_cast<T>(...)
+    scalar_pat = re.compile(
+        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\)\s*"
+        r"(0x[0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?[fFuUlL]*|[A-Za-z_][A-Za-z0-9_]*(?:->[A-Za-z_][A-Za-z0-9_]*)?)\b(?!\s*(?:\(|::|\[))"
+    )
+    body = scalar_pat.sub(r"static_cast<\1>(\2)", body)
+    scalar_call_pat = re.compile(
+        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\)\s*"
+        r"(?:([A-Za-z_][A-Za-z0-9_:]*|<[A-Za-z0-9_:\s]+>|[A-Za-z_][A-Za-z0-9_:]*<[A-Za-z0-9_:\s]+>)\s*)?\("
+    )
+    for _ in range(6):
+        out: list[str] = []
+        pos = 0
+        changed = False
+        for m in scalar_call_pat.finditer(body):
+            if m.start() < pos:
+                continue
+            cast_t = m.group(1)
+            fn_prefix = m.group(2) or ""
+            open_i = m.end() - 1
+            depth, in_s, esc, close_i = 0, False, False, -1
+            for i in range(open_i, len(body)):
+                c = body[i]
+                if esc:
+                    esc = False
+                    continue
+                if c == "\\" and in_s:
+                    esc = True
+                    continue
+                if c == '"':
+                    in_s = not in_s
+                    continue
+                if in_s:
+                    continue
+                if c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_i = i
+                        break
+            if close_i == -1:
+                continue
+            inner = body[open_i + 1 : close_i]
+            if not fn_prefix and " ".join(inner.split()) in ALLOWED_GHIDRA_BASE_TYPES:
+                continue
+            arg_s = f"{fn_prefix}({inner})" if fn_prefix else inner
+            out.append(body[pos : m.start()])
+            out.append(f"static_cast<{cast_t}>({arg_s})")
+            pos = close_i + 1
+            changed = True
+        if not changed:
+            break
+        out.append(body[pos:])
+        body = "".join(out)
     # Zero-initialize uninitialized local declarations (e.g. local_38, uStack_10, i_1)
     body = re.sub(
         r"^([ \t]*(?:int|short|char|long|float|double|bool|lbpk::[usf](?:8|16|32|64))(?:\s*\*+)?\s*[A-Za-z_][A-Za-z0-9_]*);$",
@@ -1154,26 +1274,62 @@ def build_scaffold(
             promoted_sigs[key] = declared_sigs[key]
             body_by_addr[key] = body_text
 
-    # Static struct synthesis: upgrade `int self/arg0` + `lbpk::mem_at<T>(self + off)` -> `AutoObj_<addr>*` + `self->field_xx`
+    # Static struct synthesis: upgrade `int self/arg0` + `mem_at`/`arg0[N]` -> `RttiObj_<Class>*` (if RTTI) or `AutoObj_<addr>*`
+    rtti_class_by_addr: dict[str, str] = {}
+    for cls in (rtti_data or {}).get("classes", []):
+        cname = cls.get("name", "")
+        if cname:
+            for c_va in cls.get("constructors", []):
+                rtti_class_by_addr[c_va.lower()] = cname
+    for vt in (rtti_data or {}).get("vtables", []):
+        cname = vt.get("class_name", "")
+        if cname:
+            for sl in vt.get("slots", []):
+                if sl.get("func_va"):
+                    rtti_class_by_addr[sl["func_va"].lower()] = cname
+
     called_hexes: set[str] = set()
     for btxt in body_by_addr.values():
         called_hexes.update(h.lower() for h in re.findall(r"\blbpk::[a-z0-9_]+::[a-z0-9_]+::fn_([0-9a-fA-F]{8})\b", btxt))
 
+    rtti_merged_fields: dict[str, dict[int, tuple[str, str]]] = defaultdict(dict)
+    rtti_synth_candidates: list[tuple[str, str, str, str, list[tuple[int, str, str]]]] = []
     auto_structs_by_addr: dict[str, tuple[str, list[tuple[int, str, str]]]] = {}
+
     for addr, ns_name, fn_name, ret_t, params_decl, _raw_b in fn_candidates:
         key = addr.lower()
         if key not in promoted_sigs or addr[2:].lower() in called_hexes:
             continue
         synth = synthesize_struct_for_body(addr, params_decl, body_by_addr[key])
-        if synth:
-            new_params, new_body, sorted_fields = synth
-            struct_name = f"AutoObj_{addr[2:].lower()}"
-            auto_structs_by_addr[key] = (struct_name, sorted_fields)
-            body_by_addr[key] = new_body
-            old_t = declared_sigs[key]
-            updated_t = (old_t[0], old_t[1], old_t[2], new_params, old_t[4])
-            declared_sigs[key] = updated_t
-            promoted_sigs[key] = updated_t
+        if not synth:
+            continue
+        new_params, new_body, sorted_fields = synth
+        rtti_cls = rtti_class_by_addr.get(key)
+        if rtti_cls:
+            rtti_sname = f"RttiObj_{sanitize_ident(rtti_cls, 'cls_')}"
+            field_map = rtti_merged_fields[rtti_sname]
+            conflict = any(off in field_map and field_map[off][0] != ft for off, ft, _fn in sorted_fields)
+            if not conflict:
+                for off, ft, fname in sorted_fields:
+                    field_map[off] = (ft, fname)
+                rtti_synth_candidates.append((key, rtti_sname, new_params, new_body, sorted_fields))
+                continue
+        struct_name = f"AutoObj_{addr[2:].lower()}"
+        auto_structs_by_addr[key] = (struct_name, sorted_fields)
+        body_by_addr[key] = new_body
+        old_t = declared_sigs[key]
+        updated_t = (old_t[0], old_t[1], old_t[2], new_params, old_t[4])
+        declared_sigs[key] = updated_t
+        promoted_sigs[key] = updated_t
+
+    for key, rtti_sname, new_params, new_body, _sf in rtti_synth_candidates:
+        qual_rtti = f"lbpk::rtti_structs::{rtti_sname}"
+        new_params_rtti = re.sub(r"\bAutoObj_[0-9a-fA-F]+\b", qual_rtti, new_params)
+        body_by_addr[key] = new_body
+        old_t = declared_sigs[key]
+        updated_t = (old_t[0], old_t[1], old_t[2], new_params_rtti, old_t[4])
+        declared_sigs[key] = updated_t
+        promoted_sigs[key] = updated_t
 
     fwd_by_ns: dict[str, list[str]] = defaultdict(list)
     for key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(declared_sigs.items()):
@@ -1186,6 +1342,15 @@ def build_scaffold(
         '#include "lbpk/types.hpp"',
         "",
     ]
+    if rtti_merged_fields:
+        fwd_lines.append("namespace lbpk::rtti_structs {")
+        for rtti_sname, fmap in sorted(rtti_merged_fields.items()):
+            fwd_lines.append(f"struct {rtti_sname} {{")
+            for _off, (ft, fname) in sorted(fmap.items()):
+                fwd_lines.append(f"    {ft} {fname}{{}};")
+            fwd_lines.append("};")
+        fwd_lines.append("} // namespace lbpk::rtti_structs")
+        fwd_lines.append("")
     for ns_name, decls in sorted(fwd_by_ns.items()):
         fwd_lines.append(f"namespace {ns_name} {{")
         fwd_lines.extend(decls)
@@ -1205,6 +1370,7 @@ def build_scaffold(
             "",
             f"namespace {ns_name} {{",
         ]
+        needs_rtti_structs = False
         for fn in chunk:
             addr = fn["address"]
             fn_name = fn_ident_map[addr]
@@ -1219,9 +1385,13 @@ def build_scaffold(
                     hdr_lines.append(f"    {ft} {fname}{{}};")
                 hdr_lines.append("};")
             if decl_sig:
+                if "lbpk::rtti_structs::" in decl_sig[3]:
+                    needs_rtti_structs = True
                 hdr_lines.append(f"{decl_sig[2]} {fn_name}({decl_sig[3]}); // {addr} ({fn.get('range_bytes', 0)} B)")
             else:
                 hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
+        if needs_rtti_structs:
+            hdr_lines.insert(3, '#include "lbpk/forward_decls.hpp"')
         hdr_lines.append(f"}} // namespace {ns_name}")
         hdr_lines.append("")
         files[hdr_rel] = "\n".join(hdr_lines)
