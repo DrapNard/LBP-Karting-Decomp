@@ -53,6 +53,19 @@ The game ELF and saved Ghidra artifacts are not included in this repository;
 the analysis itself cannot be rerun in GitHub CI. CI verifies that this README
 matches the reviewed, versioned aggregate snapshot.
 
+## Decompilation & Recompilation State
+
+<!-- decomp-state:start -->
+Global snapshot from `docs/decompilation_metrics.json` (`58,872` PPU functions total, `525` RTTI classes, `495` recovered source units, `9` CMake/Ninja C++20 static libraries):
+
+| Metric | Percentage | Count / Scope |
+|---|---:|---|
+| **Global Classified State** | **100.00%** | `58,872 / 58,872` PPU functions classified & scaffolded (`44.22%` / `26,033` named) |
+| **Ghidra Decompilation Coverage** | **60.75%** | `35,762 / 58,872` decompiled function bodies injected (`32,707+` typed C++20 declarations) |
+| **Recomp % (Active Strict C++20)** | **5.53%** | `3,258 / 58,872` functions compiling & linking directly under `-std=c++20 -Wall -Wextra -Werror` (`1,412` static `AutoObj_*` structs synthesized) |
+| **Fully Decomp (Human Readable) %** | **0.02%** | `12 / 58,872` functions active in C++20, semantically renamed/documented via `qwen3:4b-instruct`, and verified bit-exact on 76 differential test vectors |
+<!-- decomp-state:end -->
+
 ## Repository contents
 
 - `ps3recomp/` is a Git submodule containing the upstream PS3 recompilation

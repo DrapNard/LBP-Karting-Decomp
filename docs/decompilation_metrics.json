@@ -1,5 +1,12 @@
 {
   "schema": "lbpk.decompilation-metrics.v1",
+  "global_state": {
+    "classified_percent": 100.0,
+    "ghidra_decompiled_percent": 60.75,
+    "recomp_percent": 5.53,
+    "fully_decomp_human_readable": 12,
+    "fully_decomp_human_readable_percent": 0.02
+  },
   "ppu": {
     "total_functions": 58872,
     "classified_functions_percent": 100.0,

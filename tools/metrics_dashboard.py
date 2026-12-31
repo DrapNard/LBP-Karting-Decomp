@@ -13,6 +13,7 @@ def build_dashboard(
     rtti_summary: dict[str, Any],
     sym_summary: dict[str, Any],
     scaffold_summary: dict[str, Any],
+    verified_llm_count: int = 0,
 ) -> dict[str, Any]:
     """Aggregate public-safe readability and decompilation metrics."""
     total_funcs = int(clf_summary.get("total_ppu_functions", 0)) or 1
@@ -21,9 +22,17 @@ def build_dashboard(
     unknown_bytes = int(clf_summary.get("bucket_range_bytes", {}).get("unknown", 0))
     named_funcs = int(sym_summary.get("named_functions", 0))
     decompiled_bodies = int(scaffold_summary.get("decompiled_bodies_injected", 0))
+    active_cpp20 = int(scaffold_summary.get("active_cpp20_bodies", 0))
 
     return {
         "schema": "lbpk.decompilation-metrics.v1",
+        "global_state": {
+            "classified_percent": round(100.0 * (total_funcs - unknown_funcs) / total_funcs, 2),
+            "ghidra_decompiled_percent": round(100.0 * decompiled_bodies / total_funcs, 2),
+            "recomp_percent": round(100.0 * active_cpp20 / total_funcs, 2),
+            "fully_decomp_human_readable": verified_llm_count,
+            "fully_decomp_human_readable_percent": round(100.0 * verified_llm_count / total_funcs, 2),
+        },
         "ppu": {
             "total_functions": total_funcs,
             "classified_functions_percent": round(100.0 * (total_funcs - unknown_funcs) / total_funcs, 2),
@@ -61,8 +70,12 @@ def main() -> int:
     rtti = json.loads((root / "docs/rtti_types_summary.json").read_text(encoding="utf-8"))
     sym = json.loads((root / "docs/recovered_symbols_summary.json").read_text(encoding="utf-8"))
     scaf = json.loads((root / "docs/cpp_scaffold_summary.json").read_text(encoding="utf-8"))
+    verified_idx = root / "build/private/verified_rewrites_index.json"
+    verified_count = 0
+    if verified_idx.is_file():
+        verified_count = int(json.loads(verified_idx.read_text(encoding="utf-8")).get("count", 0))
 
-    dash = build_dashboard(clf, rtti, sym, scaf)
+    dash = build_dashboard(clf, rtti, sym, scaf, verified_llm_count=verified_count)
     args.out.write_text(json.dumps(dash, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(dash, indent=2))
     return 0
