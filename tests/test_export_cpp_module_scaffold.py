@@ -126,7 +126,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         )
         self.assertEqual(
             rewrite_ghidra_cpp20_exprs("return CONCAT11(hi, lo);"),
-            "return static_cast<std::uint16_t>((static_cast<std::uint16_t>(hi) << 8) | static_cast<std::uint16_t>(lo));",
+            "return static_cast<std::uint16_t>(((static_cast<std::uint16_t>(hi) & 0xffU) << 8) | (static_cast<std::uint16_t>(lo) & 0xffU));",
         )
         synth_arr = synthesize_struct_for_body(
             "0x0001D4E8",

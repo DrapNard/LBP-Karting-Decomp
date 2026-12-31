@@ -19,6 +19,23 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+try:
+    from deterministic_passes import (
+        abi_and_pointers,
+        control_flow_structurer,
+        elf_data_and_rtti,
+        intrinsics_and_locals,
+        naming_and_thunks,
+    )
+except ImportError:  # pragma: no cover - package import fallback
+    from tools.deterministic_passes import (
+        abi_and_pointers,
+        control_flow_structurer,
+        elf_data_and_rtti,
+        intrinsics_and_locals,
+        naming_and_thunks,
+    )
+
 VALID_IDENT_RE = re.compile(r"[^A-Za-z0-9_]")
 
 
@@ -299,8 +316,9 @@ def rewrite_ghidra_mem_derefs(body: str) -> str:
     return body
 
 
-def rewrite_ghidra_cpp20_exprs(body: str) -> str:
+def rewrite_ghidra_cpp20_exprs(body: str, params_decl: str = "") -> str:
     """Deterministically rewrite *(T *)(expr) and (T *)(expr) into C++20 mem_at/ptr_cast."""
+    body = intrinsics_and_locals.rewrite_all_ghidra_intrinsics(body)
     body = rewrite_ghidra_mem_derefs(body)
     # Rewrite (T *)0x0 -> static_cast<T *>(nullptr)
     null_cast_pat = re.compile(r"(?<!\*)\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*0x0+\b")
@@ -517,6 +535,10 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
         body,
         flags=re.MULTILINE,
     )
+    body = intrinsics_and_locals.rewrite_ieee754_hex_floats(body)
+    body = control_flow_structurer.apply_pass(body)
+    body = intrinsics_and_locals.declare_missing_locals_and_stacks(body, params_decl)
+    body = naming_and_thunks.rename_ghidra_locals_contextually(body)
     return body
 
 
@@ -731,8 +753,41 @@ def is_direct_cpp20_body_safe(
             prefix = body[line_start:m.start()].strip()
             if prefix and not prefix.endswith(("{", "}", ";")):
                 return False
+        if "*" in info[2]:
+            line_start = body.rfind("\n", 0, m.start()) + 1
+            prefix = body[line_start:m.start()].strip()
+            if prefix and not prefix.endswith(("{", "}", ";")):
+                return False
         if "*" in info[3] or "*" in info[2]:
-            return False
+            open_pos = m.end() + ws_m.end() - 1
+            # Extract argument expressions cleanly for pointer-call compatibility check
+            depth, in_s, esc, close_pos = 0, False, False, -1
+            for idx in range(open_pos, len(body)):
+                ch = body[idx]
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\" and in_s:
+                    esc = True
+                    continue
+                if ch == '"':
+                    in_s = not in_s
+                    continue
+                if in_s:
+                    continue
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_pos = idx
+                        break
+            if close_pos == -1:
+                return False
+            args_raw = body[open_pos + 1 : close_pos].strip()
+            arg_list = [a.strip() for a in args_raw.split(",")] if args_raw else []
+            if len(arg_list) != info[4] or not abi_and_pointers.can_safely_allow_pointer_call(info[2], info[3], arg_list):
+                return False
         if re.search(r"&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)", body):
             return False
     # Reject raw integer-to-pointer casts like (int *)0x1234 or (float *)i_1
@@ -1297,9 +1352,13 @@ def build_scaffold(
                 fn_ident_map[addr] = fn_name
                 dec = (decompiled_by_addr or {}).get(addr)
                 body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
-                if body_text:
-                    body_text = rewrite_ghidra_cpp20_exprs(body_text)
                 parsed_sig = parse_clean_ghidra_signature(dec.get("normalized_signature", "")) if dec else None
+                if body_text:
+                    cur_params = parsed_sig[1] if parsed_sig else ""
+                    body_text, cur_params = abi_and_pointers.cleanup_ppc_abi_artifacts(body_text, cur_params)
+                    body_text = rewrite_ghidra_cpp20_exprs(body_text, cur_params)
+                    if parsed_sig:
+                        parsed_sig = (parsed_sig[0], cur_params)
                 if parsed_sig and body_text:
                     fn_candidates.append((addr, ns_name, fn_name, parsed_sig[0], parsed_sig[1], body_text))
             planned_shards.append((bucket, mod_name, sub, ns_name, file_stem, f"{sub}/{file_stem}", chunk, fn_ident_map))
