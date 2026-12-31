@@ -1020,9 +1020,11 @@ def build_scaffold(
     files["include/lbpk/types.hpp"] = "\n".join([
         "// Common C++20 primitive types and concepts for the modular LBPK codebase.",
         "#pragma once",
+        "#include <array>",
         "#include <concepts>",
         "#include <cstddef>",
         "#include <cstdint>",
+        "#include <cstring>",
         "#include <span>",
         "#include <type_traits>",
         "",
@@ -1317,6 +1319,11 @@ def build_scaffold(
     seen_fn_names_by_ns: dict[str, set[str]] = defaultdict(set)
     planned_shards: list[tuple[str, str, str, str, str, str, list[dict[str, Any]], dict[str, str]]] = []
     fn_candidates: list[tuple[str, str, str, str, str, str]] = []  # (addr, ns_name, fn_name, ret_t, params_decl, body_text)
+    cleaned_body_by_addr: dict[str, str] = {}
+    inferred_name_by_addr: dict[str, str] = {}
+    rtti_classes_map: dict[str, dict[str, Any]] = {
+        c["name"]: c for c in (rtti_data or {}).get("classes", []) if c.get("name")
+    }
 
     for (bucket, mod_name, unit_name), mod_funcs in sorted(funcs_by_mod.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] or "")):
         sub, ns_name = module_subdir_and_ns(bucket, mod_name)
@@ -1357,6 +1364,13 @@ def build_scaffold(
                     cur_params = parsed_sig[1] if parsed_sig else ""
                     body_text, cur_params = abi_and_pointers.cleanup_ppc_abi_artifacts(body_text, cur_params)
                     body_text = rewrite_ghidra_cpp20_exprs(body_text, cur_params)
+                    if rtti_classes_map:
+                        body_text = elf_data_and_rtti.unify_shared_obj_with_rtti(body_text, rtti_classes_map)
+                    cleaned_body_by_addr[addr.lower()] = body_text
+                    if raw_name.startswith((".", "FUN_", "sub_", "func_")):
+                        inf = naming_and_thunks.infer_function_name_from_body(body_text, fn_name)
+                        if inf:
+                            inferred_name_by_addr[addr.lower()] = inf
                     if parsed_sig:
                         parsed_sig = (parsed_sig[0], cur_params)
                 if parsed_sig and body_text:
@@ -1592,7 +1606,10 @@ def build_scaffold(
             if callers or callees:
                 src_lines.append(f"// callers: {len(callers)} | callees: {len(callees)}")
             dec = (decompiled_by_addr or {}).get(addr)
-            body_text = (dec.get("body") or dec.get("normalized_c")) if dec else None
+            body_text = cleaned_body_by_addr.get(addr.lower()) or ((dec.get("body") or dec.get("normalized_c")) if dec else None)
+            inf_name = inferred_name_by_addr.get(addr.lower())
+            if inf_name:
+                src_lines.append(f"// inferred_name: {inf_name}")
             promo = promoted_sigs.get(addr.lower())
             if promo and body_text:
                 body_text = body_by_addr[addr.lower()]
@@ -1636,7 +1653,12 @@ def build_scaffold(
                         src_lines.append("    return {};")
                     src_lines.append("#endif")
                 else:
-                    src_lines.append("    // TODO: decompile function body")
+                    synth_body = naming_and_thunks.synthesize_leaf_or_thunk_cpp20(inv_entry) if inv_entry else None
+                    if synth_body:
+                        for sl in synth_body.splitlines():
+                            src_lines.append(f"    {sl}" if sl else "")
+                    else:
+                        src_lines.append("    // TODO: decompile function body")
                 src_lines.append("}")
             src_lines.append("")
         src_lines.append(f"}} // namespace {ns_name}")
