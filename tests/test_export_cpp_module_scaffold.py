@@ -137,6 +137,16 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         assert synth_arr is not None
         self.assertEqual(synth_arr[0], "[[maybe_unused]] AutoObj_0001d4e8 *arg0")
         self.assertEqual(synth_arr[1], "arg0->field_0 = 5;\narg0->field_4 = 0;")
+        synth_vec3 = synthesize_struct_for_body(
+            "0x0001D4EC",
+            "[[maybe_unused]] float *arg0",
+            "return *arg0 + arg0[1] + arg0[2];",
+        )
+        self.assertIsNotNone(synth_vec3)
+        assert synth_vec3 is not None
+        self.assertEqual(synth_vec3[0], "[[maybe_unused]] lbpk::Vec3 *arg0")
+        self.assertEqual(synth_vec3[1], "return arg0->x + arg0->y + arg0->z;")
+        self.assertEqual(synth_vec3[2], [])
         self.assertTrue(is_direct_cpp20_body_safe("int", "return arg0 + 1;", "[[maybe_unused]] int arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return SQRT(arg0);", "[[maybe_unused]] float arg0"))
         self.assertTrue(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))

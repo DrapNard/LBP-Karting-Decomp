@@ -544,7 +544,7 @@ def synthesize_struct_for_body(
         if not _add_field(off, ftype):
             return None
 
-    deref_pat = re.compile(rf"((?:^|[(=+\-*/!,;?:<>|&^{{])\s*)\*\s*{re.escape(base_param)}\b(?!\s*\[)")
+    deref_pat = re.compile(rf"((?:^|\breturn\s+|[(=+\-*/!,;?:<>|&^{{])\s*)\*\s*{re.escape(base_param)}\b(?!\s*\[)")
     idx_pat = re.compile(rf"\b{re.escape(base_param)}\s*\[\s*(0x[0-9a-fA-F]+|[0-9]+)\s*\]")
     if elem_type is not None:
         if deref_pat.search(body) and not _add_field(0, elem_type):
@@ -579,8 +579,27 @@ def synthesize_struct_for_body(
         return None
 
     struct_name = f"AutoObj_{addr[2:].lower()}"
-    parts[0] = f"[[maybe_unused]] {struct_name} *{base_param}"
     sorted_fields = [(off, ft, fn) for off, (ft, fn) in sorted(fields_by_off.items())]
+    # Recognize concrete Vec3 / Vec4 geometry structs
+    if sorted_fields == [(0, "float", "field_0"), (4, "float", "field_4"), (8, "float", "field_8")]:
+        new_body = new_body.replace(f"{base_param}->field_0", f"{base_param}->x")
+        new_body = new_body.replace(f"{base_param}->field_4", f"{base_param}->y")
+        new_body = new_body.replace(f"{base_param}->field_8", f"{base_param}->z")
+        parts[0] = f"[[maybe_unused]] lbpk::Vec3 *{base_param}"
+        return ", ".join(parts), new_body, []
+    if sorted_fields == [
+        (0, "float", "field_0"),
+        (4, "float", "field_4"),
+        (8, "float", "field_8"),
+        (12, "float", "field_c"),
+    ]:
+        new_body = new_body.replace(f"{base_param}->field_0", f"{base_param}->x")
+        new_body = new_body.replace(f"{base_param}->field_4", f"{base_param}->y")
+        new_body = new_body.replace(f"{base_param}->field_8", f"{base_param}->z")
+        new_body = new_body.replace(f"{base_param}->field_c", f"{base_param}->w")
+        parts[0] = f"[[maybe_unused]] lbpk::Vec4 *{base_param}"
+        return ", ".join(parts), new_body, []
+    parts[0] = f"[[maybe_unused]] {struct_name} *{base_param}"
     return ", ".join(parts), new_body, sorted_fields
 
 
@@ -1274,7 +1293,10 @@ def build_scaffold(
             promoted_sigs[key] = declared_sigs[key]
             body_by_addr[key] = body_text
 
-    # Static struct synthesis: upgrade `int self/arg0` + `mem_at`/`arg0[N]` -> `RttiObj_<Class>*` (if RTTI) or `AutoObj_<addr>*`
+    # Static struct synthesis:
+    # 1) Vec3/Vec4 concrete structs (already typed by synthesize_struct_for_body with sorted_fields == [])
+    # 2) Real RTTI classes (merge fields directly into class_info[rtti_cls])
+    # 3) Deduplicated shared structs in lbpk::structs
     rtti_class_by_addr: dict[str, str] = {}
     for cls in (rtti_data or {}).get("classes", []):
         cname = cls.get("name", "")
@@ -1292,9 +1314,22 @@ def build_scaffold(
     for btxt in body_by_addr.values():
         called_hexes.update(h.lower() for h in re.findall(r"\blbpk::[a-z0-9_]+::[a-z0-9_]+::fn_([0-9a-fA-F]{8})\b", btxt))
 
-    rtti_merged_fields: dict[str, dict[int, tuple[str, str]]] = defaultdict(dict)
-    rtti_synth_candidates: list[tuple[str, str, str, str, list[tuple[int, str, str]]]] = []
-    auto_structs_by_addr: dict[str, tuple[str, list[tuple[int, str, str]]]] = {}
+    rtti_extra_fields: dict[str, dict[int, tuple[str, str]]] = defaultdict(dict)
+    rtti_existing_fields: dict[str, dict[int, str]] = {}
+    for cname, cinfo in class_info.items():
+        ef: dict[int, str] = {}
+        for fld in cinfo["cls"].get("fields", []):
+            off_v = int(fld["offset"], 16)
+            ef[off_v] = f"lbpk::{fld['type']}"
+        rtti_existing_fields[cname] = ef
+
+    all_rtti_ns_parts = {p for ci in class_info.values() for p in ci["ns_parts"]}
+    all_rtti_leafs = {ci["leaf"] for ci in class_info.values()}
+    layout_to_name: dict[tuple[tuple[int, str, str], ...], str] = {}
+    layout_defs: list[tuple[str, tuple[tuple[int, str, str], ...]]] = []
+    rtti_hdr_includes_by_addr: dict[str, str] = {}
+    rtti_fwd_decls: list[tuple[list[str], str]] = []
+    seen_rtti_fwd: set[str] = set()
 
     for addr, ns_name, fn_name, ret_t, params_decl, _raw_b in fn_candidates:
         key = addr.lower()
@@ -1304,52 +1339,110 @@ def build_scaffold(
         if not synth:
             continue
         new_params, new_body, sorted_fields = synth
+
+        # Case 1: Concrete lbpk::Vec3 / lbpk::Vec4
+        if not sorted_fields:
+            body_by_addr[key] = new_body
+            old_t = declared_sigs[key]
+            updated_t = (old_t[0], old_t[1], old_t[2], new_params, old_t[4])
+            declared_sigs[key] = updated_t
+            promoted_sigs[key] = updated_t
+            continue
+
+        # Case 2: Real RTTI class (skip if class leaf collides with an RTTI namespace)
         rtti_cls = rtti_class_by_addr.get(key)
-        if rtti_cls:
-            rtti_sname = f"RttiObj_{sanitize_ident(rtti_cls, 'cls_')}"
-            field_map = rtti_merged_fields[rtti_sname]
-            conflict = any(off in field_map and field_map[off][0] != ft for off, ft, _fn in sorted_fields)
+        if rtti_cls and rtti_cls in class_info:
+            cinfo = class_info[rtti_cls]
+            if cinfo["leaf"] in all_rtti_ns_parts or any(p in all_rtti_leafs for p in cinfo["ns_parts"]):
+                cinfo = None  # fall back to SharedObj_ to avoid struct/namespace collision
+        else:
+            cinfo = None
+        if rtti_cls and cinfo is not None:
+            ex_map = rtti_existing_fields[rtti_cls]
+            ext_map = rtti_extra_fields[rtti_cls]
+            conflict = False
+            for off, ft, _fname in sorted_fields:
+                if off in ex_map and ex_map[off] != ft:
+                    conflict = True
+                    break
+                if off in ext_map and ext_map[off][0] != ft:
+                    conflict = True
+                    break
             if not conflict:
                 for off, ft, fname in sorted_fields:
-                    field_map[off] = (ft, fname)
-                rtti_synth_candidates.append((key, rtti_sname, new_params, new_body, sorted_fields))
+                    if off not in ex_map:
+                        ext_map[off] = (ft, fname)
+                qual_rtti = cinfo["qual_name"]
+                new_params_rtti = re.sub(r"\bAutoObj_[0-9a-fA-F]+\b", qual_rtti, new_params)
+                body_by_addr[key] = new_body
+                old_t = declared_sigs[key]
+                updated_t = (old_t[0], old_t[1], old_t[2], new_params_rtti, old_t[4])
+                declared_sigs[key] = updated_t
+                promoted_sigs[key] = updated_t
+                rtti_hdr_includes_by_addr[key] = cinfo["hdr_inc"]
+                if rtti_cls not in seen_rtti_fwd:
+                    seen_rtti_fwd.add(rtti_cls)
+                    rtti_fwd_decls.append((cinfo["ns_parts"], cinfo["leaf"]))
                 continue
-        struct_name = f"AutoObj_{addr[2:].lower()}"
-        auto_structs_by_addr[key] = (struct_name, sorted_fields)
+
+        # Case 3: Deduplicated shared struct in lbpk::structs
+        layout_key = tuple(sorted_fields)
+        sname = layout_to_name.get(layout_key)
+        if sname is None:
+            if layout_key == (
+                (0, "lbpk::u32", "field_0"),
+                (4, "lbpk::u32", "field_4"),
+                (8, "lbpk::u32", "field_8"),
+                (12, "lbpk::u32", "field_c"),
+            ):
+                sname = "QuadWord"
+            else:
+                sname = f"SharedObj_{len(layout_defs) + 1:03d}"
+            layout_to_name[layout_key] = sname
+            layout_defs.append((sname, layout_key))
+        qual_s = f"lbpk::structs::{sname}"
+        new_params_s = re.sub(r"\bAutoObj_[0-9a-fA-F]+\b", qual_s, new_params)
         body_by_addr[key] = new_body
         old_t = declared_sigs[key]
-        updated_t = (old_t[0], old_t[1], old_t[2], new_params, old_t[4])
+        updated_t = (old_t[0], old_t[1], old_t[2], new_params_s, old_t[4])
         declared_sigs[key] = updated_t
         promoted_sigs[key] = updated_t
 
-    for key, rtti_sname, new_params, new_body, _sf in rtti_synth_candidates:
-        qual_rtti = f"lbpk::rtti_structs::{rtti_sname}"
-        new_params_rtti = re.sub(r"\bAutoObj_[0-9a-fA-F]+\b", qual_rtti, new_params)
-        body_by_addr[key] = new_body
-        old_t = declared_sigs[key]
-        updated_t = (old_t[0], old_t[1], old_t[2], new_params_rtti, old_t[4])
-        declared_sigs[key] = updated_t
-        promoted_sigs[key] = updated_t
+    # Inject newly discovered fields directly into real RTTI class headers
+    for rtti_cls, ext_map in rtti_extra_fields.items():
+        if not ext_map:
+            continue
+        cinfo = class_info[rtti_cls]
+        htext = files[cinfo["hdr_rel"]]
+        insert_pos = htext.find("\n};")
+        if insert_pos != -1:
+            extra_lines = [f"    {ft} {fname}{{}}; // recovered from active method" for _off, (ft, fname) in sorted(ext_map.items())]
+            files[cinfo["hdr_rel"]] = htext[:insert_pos] + "\n" + "\n".join(extra_lines) + htext[insert_pos:]
 
     fwd_by_ns: dict[str, list[str]] = defaultdict(list)
     for key, (ns_name, fn_name, ret_t, params_decl, _pc) in sorted(declared_sigs.items()):
-        if key in auto_structs_by_addr:
-            fwd_by_ns[ns_name].append(f"struct {auto_structs_by_addr[key][0]};")
         fwd_by_ns[ns_name].append(f"{ret_t} {fn_name}({params_decl});")
     fwd_lines = [
-        "// Forward declarations for all C++20-typed functions.",
+        "// Forward declarations for all C++20-typed functions and shared structs.",
         "#pragma once",
         '#include "lbpk/types.hpp"',
         "",
     ]
-    if rtti_merged_fields:
-        fwd_lines.append("namespace lbpk::rtti_structs {")
-        for rtti_sname, fmap in sorted(rtti_merged_fields.items()):
-            fwd_lines.append(f"struct {rtti_sname} {{")
-            for _off, (ft, fname) in sorted(fmap.items()):
+    if layout_defs:
+        fwd_lines.append("namespace lbpk::structs {")
+        for sname, layout_key in layout_defs:
+            fwd_lines.append(f"struct {sname} {{")
+            for _off, ft, fname in layout_key:
                 fwd_lines.append(f"    {ft} {fname}{{}};")
             fwd_lines.append("};")
-        fwd_lines.append("} // namespace lbpk::rtti_structs")
+        fwd_lines.append("} // namespace lbpk::structs")
+        fwd_lines.append("")
+    for ns_parts, leaf in sorted(rtti_fwd_decls, key=lambda x: ("::".join(x[0]), x[1])):
+        for p in ns_parts:
+            fwd_lines.append(f"namespace {p} {{")
+        fwd_lines.append(f"struct {leaf};")
+        for p in reversed(ns_parts):
+            fwd_lines.append(f"}} // namespace {p}")
         fwd_lines.append("")
     for ns_name, decls in sorted(fwd_by_ns.items()):
         fwd_lines.append(f"namespace {ns_name} {{")
@@ -1370,7 +1463,7 @@ def build_scaffold(
             "",
             f"namespace {ns_name} {{",
         ]
-        needs_rtti_structs = False
+        needs_fwd_decls = False
         for fn in chunk:
             addr = fn["address"]
             fn_name = fn_ident_map[addr]
@@ -1378,29 +1471,25 @@ def build_scaffold(
             if sym_rec.get("name"):
                 symbol_index_rows.append((addr, fn_name, f"{bucket}/{mod_name}", src_rel))
             decl_sig = declared_sigs.get(addr.lower())
-            auto_st = auto_structs_by_addr.get(addr.lower())
-            if auto_st:
-                hdr_lines.append(f"struct {auto_st[0]} {{")
-                for _off, ft, fname in auto_st[1]:
-                    hdr_lines.append(f"    {ft} {fname}{{}};")
-                hdr_lines.append("};")
             if decl_sig:
-                if "lbpk::rtti_structs::" in decl_sig[3]:
-                    needs_rtti_structs = True
+                if "lbpk::structs::" in decl_sig[3] or addr.lower() in rtti_hdr_includes_by_addr:
+                    needs_fwd_decls = True
                 hdr_lines.append(f"{decl_sig[2]} {fn_name}({decl_sig[3]}); // {addr} ({fn.get('range_bytes', 0)} B)")
             else:
                 hdr_lines.append(f"void {fn_name}(); // {addr} ({fn.get('range_bytes', 0)} B)")
-        if needs_rtti_structs:
+        if needs_fwd_decls:
             hdr_lines.insert(3, '#include "lbpk/forward_decls.hpp"')
         hdr_lines.append(f"}} // namespace {ns_name}")
         hdr_lines.append("")
         files[hdr_rel] = "\n".join(hdr_lines)
 
+        extra_rtti_incs = sorted({rtti_hdr_includes_by_addr[fn["address"].lower()] for fn in chunk if fn["address"].lower() in rtti_hdr_includes_by_addr})
         src_lines = [
             f'#include "{hdr_inc}"',
             '#include "lbpk/ghidra_bridge.hpp"',
             '#include "lbpk/globals.hpp"',
             '#include "lbpk/forward_decls.hpp"',
+            *[f'#include "{inc}"' for inc in extra_rtti_incs],
             "",
             "using namespace lbpk::globals;",
             "",
