@@ -70,7 +70,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         self.assertIn("src/middleware/havok/core/Outer_Inner.cpp", res["files"])
         # Constructor + field emitted
         self.assertIn("void ctor_00041000();", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
-        self.assertIn("lbpk::f32 field_10{};", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
+        self.assertIn("float field_10{};", res["files"]["include/middleware/havok/physics/hkpDerived.hpp"])
         # Natural source_unit split & recovered symbol name + SYMBOLS_INDEX.md
         self.assertIn("src/sdk/RenderQueuePlat.cpp", res["files"])
         self.assertIn("void cellGcmSetFlip();", res["files"]["include/sdk/RenderQueuePlat.hpp"])
@@ -99,7 +99,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
     def test_direct_cpp20_body_promotion_and_safety_filters(self) -> None:
         self.assertEqual(
             parse_clean_ghidra_signature("int foo(lbpk::u32 arg0, char *arg1)"),
-            ("int", "[[maybe_unused]] lbpk::u32 arg0, [[maybe_unused]] char * arg1"),
+            ("int", "[[maybe_unused]] std::uint32_t arg0, [[maybe_unused]] char * arg1"),
         )
         self.assertEqual(parse_clean_ghidra_signature("char * get_name(void)"), ("const char *", ""))
         self.assertEqual(
@@ -122,15 +122,15 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         )
         self.assertEqual(
             rewrite_ghidra_cpp20_exprs("return lbpk::zext48(u_1);"),
-            "return static_cast<lbpk::u64>(u_1);",
+            "return static_cast<std::uint64_t>(u_1);",
         )
         self.assertEqual(
             rewrite_ghidra_cpp20_exprs("return CONCAT11(hi, lo);"),
-            "return static_cast<lbpk::u16>((static_cast<lbpk::u16>(hi) << 8) | static_cast<lbpk::u16>(lo));",
+            "return static_cast<std::uint16_t>((static_cast<std::uint16_t>(hi) << 8) | static_cast<std::uint16_t>(lo));",
         )
         synth_arr = synthesize_struct_for_body(
             "0x0001D4E8",
-            "[[maybe_unused]] lbpk::u32 *arg0",
+            "[[maybe_unused]] std::uint32_t *arg0",
             "*arg0 = 5;\narg0[1] = 0;",
         )
         self.assertIsNotNone(synth_arr)
@@ -152,7 +152,7 @@ class ExportCppModuleScaffoldTests(unittest.TestCase):
         self.assertTrue(is_direct_cpp20_body_safe("float", "return ROUND(arg0);", "[[maybe_unused]] float arg0"))
         self.assertFalse(is_direct_cpp20_body_safe("int", "trapWord(0x1f); return 0;", ""))
         self.assertFalse(is_direct_cpp20_body_safe("int", "return in_r13;", ""))
-        self.assertFalse(is_direct_cpp20_body_safe("void", "arg0[3] = arg0 + 3;", "[[maybe_unused]] lbpk::u32 *arg0"))
+        self.assertFalse(is_direct_cpp20_body_safe("void", "arg0[3] = arg0 + 3;", "[[maybe_unused]] std::uint32_t *arg0"))
         self.assertFalse(is_direct_cpp20_body_safe("int", "return (int)arg0;", "[[maybe_unused]] char *arg0"))
 
         classification = {

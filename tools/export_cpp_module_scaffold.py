@@ -190,11 +190,32 @@ def pick_shard_hub_label(
     return best_tag
 
 
+NATIVE_TYPE_MAP: dict[str, str] = {
+    "u8": "std::uint8_t",
+    "u16": "std::uint16_t",
+    "u32": "std::uint32_t",
+    "u64": "std::uint64_t",
+    "s8": "std::int8_t",
+    "s16": "std::int16_t",
+    "s32": "std::int32_t",
+    "s64": "std::int64_t",
+    "f32": "float",
+    "f64": "double",
+}
+
+NATIVE_LBPK_RE = re.compile(r"\blbpk::(u8|u16|u32|u64|s8|s16|s32|s64|f32|f64)\b")
+
+
+def to_native_cpp_type(t: str) -> str:
+    """Convert lbpk:: primitive aliases to standard C++20 native types."""
+    t_norm = " ".join(t.split())
+    return NATIVE_LBPK_RE.sub(lambda m: NATIVE_TYPE_MAP[m.group(1)], t_norm)
+
+
 ALLOWED_GHIDRA_BASE_TYPES = {
     "void", "bool", "char", "short", "int", "long", "float", "double",
-    "lbpk::u8", "lbpk::u16", "lbpk::u32", "lbpk::u64",
-    "lbpk::s8", "lbpk::s16", "lbpk::s32", "lbpk::s64",
-    "lbpk::f32", "lbpk::f64",
+    "std::uint8_t", "std::uint16_t", "std::uint32_t", "std::uint64_t",
+    "std::int8_t", "std::int16_t", "std::int32_t", "std::int64_t",
 }
 
 UNSAFE_BODY_PAT = re.compile(
@@ -214,6 +235,8 @@ ALLOWED_LBPK_PRIMITIVES = {
 
 def rewrite_ghidra_mem_derefs(body: str) -> str:
     """Deterministically rewrite *(T *)(expr) into C++20-safe lbpk::mem_at<T>(expr)."""
+    if "lbpk::" in body:
+        body = NATIVE_LBPK_RE.sub(lambda m: NATIVE_TYPE_MAP[m.group(1)], body)
     pat = re.compile(r"\*\(\s*([A-Za-z0-9_:\s]+?(?:\s*\*+)?)\s*\*\s*\)\s*\(")
     for _ in range(6):
         out: list[str] = []
@@ -362,7 +385,7 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
     ):
         body = re.sub(rf"\b{g_name}\s*\(", f"{std_name}(", body)
     # Rewrite Ghidra zext48/sext48/CONCAT11/CONCAT22 to native C++20 casts & shifts
-    for g_fn, cpp_cast in (("lbpk::zext48", "lbpk::u64"), ("lbpk::sext48", "lbpk::s64")):
+    for g_fn, cpp_cast in (("lbpk::zext48", "std::uint64_t"), ("lbpk::sext48", "std::int64_t")):
         z_pat = re.compile(rf"\b{re.escape(g_fn)}\s*\(")
         while True:
             zm = z_pat.search(body)
@@ -395,7 +418,7 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
             inner = body[open_i + 1 : close_i]
             body = body[: zm.start()] + f"static_cast<{cpp_cast}>({inner})" + body[close_i + 1 :]
 
-    for cname, out_t, shift in (("CONCAT11", "lbpk::u16", 8), ("CONCAT22", "lbpk::u32", 16)):
+    for cname, out_t, shift in (("CONCAT11", "std::uint16_t", 8), ("CONCAT22", "std::uint32_t", 16)):
         c_pat = re.compile(rf"\b{cname}\s*\(")
         while True:
             cm = c_pat.search(body)
@@ -434,12 +457,12 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
 
     # Rewrite C-style scalar casts (double)x, (double)(expr), (double)fn(args) -> static_cast<T>(...)
     scalar_pat = re.compile(
-        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\)\s*"
+        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|std::u?int(?:8|16|32|64)_t)\s*\)\s*"
         r"(0x[0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?[fFuUlL]*|[A-Za-z_][A-Za-z0-9_]*(?:->[A-Za-z_][A-Za-z0-9_]*)?)\b(?!\s*(?:\(|::|\[))"
     )
     body = scalar_pat.sub(r"static_cast<\1>(\2)", body)
     scalar_call_pat = re.compile(
-        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\)\s*"
+        r"(?<![A-Za-z0-9_>])\(\s*(bool|char|short|int|long|float|double|std::u?int(?:8|16|32|64)_t)\s*\)\s*"
         r"(?:([A-Za-z_][A-Za-z0-9_:]*|<[A-Za-z0-9_:\s]+>|[A-Za-z_][A-Za-z0-9_:]*<[A-Za-z0-9_:\s]+>)\s*)?\("
     )
     for _ in range(6):
@@ -489,7 +512,7 @@ def rewrite_ghidra_cpp20_exprs(body: str) -> str:
         body = "".join(out)
     # Zero-initialize uninitialized local declarations (e.g. local_38, uStack_10, i_1)
     body = re.sub(
-        r"^([ \t]*(?:int|short|char|long|float|double|bool|lbpk::[usf](?:8|16|32|64))(?:\s*\*+)?\s*[A-Za-z_][A-Za-z0-9_]*);$",
+        r"^([ \t]*(?:int|short|char|long|float|double|bool|std::u?int(?:8|16|32|64)_t)(?:\s*\*+)?\s*[A-Za-z_][A-Za-z0-9_]*)\s*;\s*$",
         r"\1{};",
         body,
         flags=re.MULTILINE,
@@ -509,8 +532,8 @@ def synthesize_struct_for_body(
     if not params_decl:
         return None
     parts = [p.strip() for p in params_decl.split(",")]
-    m_int = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(?:int|lbpk::u32)\s+(self|arg0)$", parts[0])
-    m_ptr = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(int|lbpk::u32|lbpk::s32|float)\s*\*\s*(self|arg0)$", parts[0])
+    m_int = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(?:int|std::uint32_t)\s+(self|arg0)$", parts[0])
+    m_ptr = re.match(r"^(?:\[\[maybe_unused\]\]\s+)?(int|std::uint32_t|std::int32_t|float)\s*\*\s*(self|arg0)$", parts[0])
     if not m_int and not m_ptr:
         return None
     if m_int:
@@ -609,7 +632,7 @@ def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
     m = re.match(r"^\s*([A-Za-z0-9_:\s\*]+?)\s+[A-Za-z0-9_:~]+\(([^)]*)\)\s*$", sig_str)
     if not m:
         return None
-    ret_raw = " ".join(m.group(1).split())
+    ret_raw = to_native_cpp_type(" ".join(m.group(1).split()))
     if ret_raw == "char *":
         ret_raw = "const char *"
     params_raw = m.group(2).strip()
@@ -626,7 +649,7 @@ def parse_clean_ghidra_signature(sig_str: str) -> tuple[str, str] | None:
         if not pm:
             return None
         stars = pm.group(2) or ""
-        ptype = " ".join(pm.group(1).split()) + (f" {stars}" if stars else "")
+        ptype = to_native_cpp_type(" ".join(pm.group(1).split())) + (f" {stars}" if stars else "")
         pname = pm.group(3)
         base = ptype.rstrip("* ").strip()
         if base not in ALLOWED_GHIDRA_BASE_TYPES:
@@ -716,23 +739,23 @@ def is_direct_cpp20_body_safe(
     if re.search(r"\([A-Za-z0-9_:\s]+\*\)", body):
         return False
     # Reject pointer casts to int/u32
-    if re.search(r"\(\s*(?:int|lbpk::[us]32|long)\s*\)\s*[A-Za-z_]+\*", body):
+    if re.search(r"\(\s*(?:int|std::[ui]?int32_t|long)\s*\)\s*[A-Za-z_]+\*", body):
         return False
     if ("*" in params_decl or "*" in body) and re.search(
-        r"(?:\(\s*|static_cast<\s*)(?:int|short|char|long|unsigned(?:\s+int)?|lbpk::[us](?:8|16|32))(?:\s*\)|\s*>)",
+        r"(?:\(\s*|static_cast<\s*)(?:int|short|char|long|unsigned(?:\s+int)?|std::u?int(?:8|16|32)_t)(?:\s*\)|\s*>)",
         body,
     ):
         return False
     ptr_vars = re.findall(
-        r"\b(?:int|short|char|long|float|double|lbpk::[usf](?:8|16|32|64))\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
+        r"\b(?:int|short|char|long|float|double|std::u?int(?:8|16|32|64)_t)\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
         params_decl + "\n" + body,
     ) + re.findall(
-        r"\b(?:int|short|char|long|float|double|lbpk::[usf](?:8|16|32|64))\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[",
+        r"\b(?:int|short|char|long|float|double|std::u?int(?:8|16|32|64)_t)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[",
         body,
     )
     if ptr_vars:
         ptr_alt = "|".join(re.escape(p) for p in sorted(set(ptr_vars)))
-        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*(?:{ptr_alt})\b", body):
+        if re.search(rf"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|lbpk::mem_at<\s*(?:int|std::u?int(?:8|16|32)_t)\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*(?:{ptr_alt})\b", body):
             return False
         if re.search(rf"\b(?:{ptr_alt})\s*=\s*(?:[ui]_\d+|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*|lbpk::mem_at<[^>*]+>\([^;]+\)|[^;]+\[[^\]]+\]|\*[^;]+)\s*;", body):
             return False
@@ -742,11 +765,11 @@ def is_direct_cpp20_body_safe(
             return False
     if "*" in ret_type and re.search(r"\breturn\s+(?:[ui]_\d+|DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+|0x[1-9a-fA-F][0-9a-fA-F]*|[1-9][0-9]*)\s*;", body):
         return False
-    if ret_type != "lbpk::u32 *" and re.search(r"\breturn\s+&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\s*;", body):
+    if ret_type != "std::uint32_t *" and re.search(r"\breturn\s+&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\s*;", body):
         return False
     # Reject 64-bit hex literals narrowing into 32-bit int/u32 (-Werror=overflow)
     if re.search(r"\b0x[0-9a-fA-F]{9,16}\b", body) and (
-        re.search(r"\b(?:int|lbpk::[us]32)\b", ret_type + " " + params_decl + " " + body)
+        re.search(r"\b(?:int|std::u?int32_t)\b", ret_type + " " + params_decl + " " + body)
         or "lbpk::" in body
     ):
         return False
@@ -758,7 +781,7 @@ def is_direct_cpp20_body_safe(
         return False
     # Reject &DAT_ / &PTR_ assigned to scalar integer targets (pointer -> u32)
     if re.search(
-        r"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)|lbpk::mem_at<\s*(?:int|lbpk::[us](?:8|16|32))\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\b",
+        r"(?:\*\s*[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\s*\[[^\]]+\]|(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)|lbpk::mem_at<\s*(?:int|std::u?int(?:8|16|32)_t)\s*>\([^;]+\)|\b[ui]_\d+)\s*=\s*&\s*(?:DAT_[0-9a-fA-F]+|PTR_[A-Za-z0-9_]+)\b",
         body,
     ):
         return False
@@ -998,9 +1021,9 @@ def build_scaffold(
         "namespace lbpk::globals {",
     ]
     for hex_addr in sorted(dat_globals):
-        dat_lines.append(f"inline lbpk::u32 DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
+        dat_lines.append(f"inline std::uint32_t DAT_{hex_addr.lower()} = 0x{hex_addr.lower()}U;")
     for ptr_name in sorted(ptr_globals):
-        dat_lines.append(f"inline lbpk::u32 PTR_{ptr_name} = 0U;")
+        dat_lines.append(f"inline std::uint32_t PTR_{ptr_name} = 0U;")
     dat_lines.extend(["} // namespace lbpk::globals", ""])
     files["include/lbpk/globals.hpp"] = "\n".join(dat_lines)
 
@@ -1184,7 +1207,8 @@ def build_scaffold(
             hdr_lines.append(f"    virtual ~{leaf}() = default;")
         for fld in fields:
             fname = f"field_{fld['offset'][2:]}"
-            hdr_lines.append(f"    lbpk::{fld['type']} {fname}{{}}; // offset {fld['offset']} ({fld['size']} B)")
+            native_ft = to_native_cpp_type(f"lbpk::{fld['type']}")
+            hdr_lines.append(f"    {native_ft} {fname}{{}}; // offset {fld['offset']} ({fld['size']} B)")
         for c_va in ctors:
             hdr_lines.append(f"    void ctor_{c_va[2:].lower()}(); // vtable init @ {c_va}")
         for slot in slots:
@@ -1320,7 +1344,7 @@ def build_scaffold(
         ef: dict[int, str] = {}
         for fld in cinfo["cls"].get("fields", []):
             off_v = int(fld["offset"], 16)
-            ef[off_v] = f"lbpk::{fld['type']}"
+            ef[off_v] = to_native_cpp_type(f"lbpk::{fld['type']}")
         rtti_existing_fields[cname] = ef
 
     all_rtti_ns_parts = {p for ci in class_info.values() for p in ci["ns_parts"]}
@@ -1390,10 +1414,10 @@ def build_scaffold(
         sname = layout_to_name.get(layout_key)
         if sname is None:
             if layout_key == (
-                (0, "lbpk::u32", "field_0"),
-                (4, "lbpk::u32", "field_4"),
-                (8, "lbpk::u32", "field_8"),
-                (12, "lbpk::u32", "field_c"),
+                (0, "std::uint32_t", "field_0"),
+                (4, "std::uint32_t", "field_4"),
+                (8, "std::uint32_t", "field_8"),
+                (12, "std::uint32_t", "field_c"),
             ):
                 sname = "QuadWord"
             else:
@@ -1514,7 +1538,7 @@ def build_scaffold(
             if promo and body_text:
                 body_text = body_by_addr[addr.lower()]
                 ptr_vars = re.findall(
-                    r"\b(?:void|bool|char|short|int|long|float|double|lbpk::[usf](?:8|16|32|64)|AutoObj_[0-9a-fA-F]+)\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
+                    r"\b(?:void|bool|char|short|int|long|float|double|std::u?int(?:8|16|32|64)_t|AutoObj_[0-9a-fA-F]+)\s*\*+\s*([A-Za-z_][A-Za-z0-9_]*)\b",
                     promo[3] + "\n" + body_text,
                 )
                 if ptr_vars:
